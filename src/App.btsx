@@ -264,7 +264,7 @@ GlowWrapper
 
 
 
-    div(class="flex w-full max-w-4xl flex-col gap-12 px-4 pb-24 pt-10 sm:px-6 sm:pt-12 h-screen overflow-y-scroll")
+    div(class="flex w-full max-w-7xl flex-col gap-12 px-4 pb-24 pt-10 sm:px-lg md:px-32 lg:px-36 sm:pt-12 h-screen overflow-y-scroll")
       header(class="flex items-center justify-between gap-4")
         div(className='relative flex items-center justify-center')
           h1(class="flex items-center font-mono font-[200] text-sm uppercase tracking-[0.3em] text-[#FAF2C1]")
