@@ -38,6 +38,7 @@ import {
 import { FLUX2_DEV_DEFAULT_STEPS } from '@/lib/cloudflare/pricing'
 import {Icon} from "@/lib/icons";
 import { addError, loadErrors, saveErrors, type ErrorNotice } from '@/lib/errors'
+import GlowWrapper from "./app/GlowWrapper.btsx";
 
 component Chips
   props { options, value, onSelect, label }: { options: ChipOption[]; value: string; onSelect: (value: string) => void; label: string }
@@ -237,238 +238,239 @@ setup
     setPrompt(event.currentTarget.value)
   }
 
-main(class="flex min-h-dvh bg-background text-foreground")
-  aside(className='max-w-xs flex w-full h-screen pt-36 pb-10')
-    div(className='text-left space-y-4 font-mono text-2xs tracking-widest')
-      nav(className='flex flex-col items-start space-y-4' aria-label="Mode")
-        each navitem in navitems key navitem.label
-          button(
-            ~ type="button"
-            ~ disabled={!navitem.mode && !navitem.agent}
-            ~ aria-current={isActiveNav(navitem) ? 'page' : undefined}
-            ~ onClick={() => selectNavItem(navitem)}
-            ~ className={cn(
-            ~   'space-x-2 flex items-center cursor-pointer hover:scale-[0.97] transition-all duration-180 ease-in-out disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:scale-100 -translate-x-2',
-            ~   { 'translate-x-0.25 hover:translate-x-0.5 hover:scale-100': isActiveNav(navitem), 'space-x-0': !navitem.mode && !navitem.agent }
-            ~ )}
-            ~ )
-            div(className='relative flex items-center justify-center')
-              span(className={cn('font-[200] text-border text-base leading-7', { 'text-2xl text-[#4CA5FA]': isActiveNav(navitem) })}) ⎯
-              span(className={cn('font-[300] text-border text-xl leading-2 absolute blur-[2px]', { 'text-[#008EF4]': isActiveNav(navitem) })}) ⎯
-            span(className={cn('font-sans font-[450] text-muted-foreground text-xs tracking-wide', { 'text-foreground': isActiveNav(navitem) })}) #{navitem.label}
-            if navitem.mode && pendingIn(navitem.mode)
-              span(class="size-1 rounded-full bg-[#4CA5FA] animate-pulse" title="Generating")
+
+GlowWrapper
+  main(class="flex min-h-dvh")
+    aside(className='max-w-xs flex w-full h-screen pt-36 pb-10')
+      div(className='text-left space-y-4 font-mono text-2xs tracking-widest')
+        nav(className='flex flex-col items-start space-y-4' aria-label="Mode")
+          each navitem in navitems key navitem.label
+            button(
+              ~ type="button"
+              ~ disabled={!navitem.mode && !navitem.agent}
+              ~ aria-current={isActiveNav(navitem) ? 'page' : undefined}
+              ~ onClick={() => selectNavItem(navitem)}
+              ~ className={cn(
+              ~   'space-x-2 flex items-center cursor-pointer hover:scale-[0.97] transition-all duration-180 ease-in-out disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:scale-100 -translate-x-2',
+              ~   { 'translate-x-0.25 hover:translate-x-0.5 hover:scale-100': isActiveNav(navitem), 'space-x-0': !navitem.mode && !navitem.agent }
+              ~ )}
+              ~ )
+              div(className='relative flex items-center justify-center')
+                span(className={cn('font-[200] text-border text-base leading-7', { 'text-2xl text-[#4CA5FA]': isActiveNav(navitem) })}) ⎯
+                span(className={cn('font-[300] text-border text-xl leading-2 absolute blur-[2px]', { 'text-[#008EF4]': isActiveNav(navitem) })}) ⎯
+              span(className={cn('font-sans font-[450] text-muted-foreground text-xs tracking-wide', { 'text-foreground': isActiveNav(navitem) })}) #{navitem.label}
+              if navitem.mode && pendingIn(navitem.mode)
+                span(class="size-1 rounded-full bg-[#4CA5FA] animate-pulse" title="Generating")
 
 
 
-  div(class="flex w-full max-w-4xl flex-col gap-12 px-4 pb-24 pt-10 sm:px-6 sm:pt-12 h-screen overflow-y-scroll")
-    header(class="flex items-center justify-between gap-4")
-      div(className='relative flex items-center justify-center')
-        h1(class="flex items-center font-mono font-[200] text-sm uppercase tracking-[0.3em] text-[#FAF2C1]")
-          span Hyper
-          span(className='text-sky-200 scale-90') ✕
-          span flower
-        h1(class="flex items-center absolute font-mono font-[200] text-sm uppercase tracking-[0.3em] text-[#FFF2AA] blur-[3px]")
-          span Hyper
-          span(className='text-sky-100/80') ✕
-          span flower
+    div(class="flex w-full max-w-4xl flex-col gap-12 px-4 pb-24 pt-10 sm:px-6 sm:pt-12 h-screen overflow-y-scroll")
+      header(class="flex items-center justify-between gap-4")
+        div(className='relative flex items-center justify-center')
+          h1(class="flex items-center font-mono font-[200] text-sm uppercase tracking-[0.3em] text-[#FAF2C1]")
+            span Hyper
+            span(className='text-sky-200 scale-90') ✕
+            span flower
+          h1(class="flex items-center absolute font-mono font-[200] text-sm uppercase tracking-[0.3em] text-[#FFF2AA] blur-[3px]")
+            span Hyper
+            span(className='text-sky-100/80') ✕
+            span flower
 
-      if !isAgentMode && mode === '3d'
-        span(
-          ~ class="font-mono text-[11px] uppercase tracking-wide text-muted-foreground"
-          ~ title="Billed by BytePlus per model; a textured model takes about 12 minutes"
-          ~ )
-          | ≈ 12 min
-      if !isAgentMode && cost !== undefined
-        span(
-          ~ class={cn('font-mono text-[11px] uppercase tracking-wide', overBudget ? 'text-destructive' : 'text-muted-foreground')}
-          ~ title={overBudget ? 'More than the neurons left today; Cloudflare may reject or bill it' : 'Estimated neuron cost'}
-          ~ )
-            | ≈ #{formatNeurons(cost)} neurons
-    if usage
-      div(class="hidden -mt-6 _flex flex-col gap-2")
-        div(class="flex items-baseline justify-between gap-4 font-mono text-2xs uppercase tracking-wider text-muted-foreground")
-          span
-            | #{formatNeurons(usage.remaining)} neurons left today
+        if !isAgentMode && mode === '3d'
           span(
-            ~ title={usage.source === 'cloudflare'
-            ~   ? 'Account-wide usage from Cloudflare analytics'
-            ~   : "Estimated from this app's generations. Give the token Account Analytics: Read for exact usage."}
+            ~ class="font-mono text-[11px] uppercase tracking-wide text-muted-foreground"
+            ~ title="Billed by BytePlus per model; a textured model takes about 12 minutes"
             ~ )
-            | #{formatNeurons(usage.used)} / #{formatNeurons(usage.limit)}#{usage.source === 'estimate' ? ' · est.' : ''}
-        div(class="h-px w-full overflow-hidden rounded-full bg-line")
-          div(
-            ~ class={cn('h-full transition-[width] duration-500', usedShare > 0.9 ? 'bg-destructive' : 'bg-foreground/60')}
-            ~ style={{ width: `${usedShare * 100}%` }}
+            | ≈ 12 min
+        if !isAgentMode && cost !== undefined
+          span(
+            ~ class={cn('font-mono text-[11px] uppercase tracking-wide', overBudget ? 'text-destructive' : 'text-muted-foreground')}
+            ~ title={overBudget ? 'More than the neurons left today; Cloudflare may reject or bill it' : 'Estimated neuron cost'}
+            ~ )
+              | ≈ #{formatNeurons(cost)} neurons
+      if usage
+        div(class="hidden -mt-6 _flex flex-col gap-2")
+          div(class="flex items-baseline justify-between gap-4 font-mono text-2xs uppercase tracking-wider text-muted-foreground")
+            span
+              | #{formatNeurons(usage.remaining)} neurons left today
+            span(
+              ~ title={usage.source === 'cloudflare'
+              ~   ? 'Account-wide usage from Cloudflare analytics'
+              ~   : "Estimated from this app's generations. Give the token Account Analytics: Read for exact usage."}
+              ~ )
+              | #{formatNeurons(usage.used)} / #{formatNeurons(usage.limit)}#{usage.source === 'estimate' ? ' · est.' : ''}
+          div(class="h-px w-full overflow-hidden rounded-full bg-line")
+            div(
+              ~ class={cn('h-full transition-[width] duration-500', usedShare > 0.9 ? 'bg-destructive' : 'bg-foreground/60')}
+              ~ style={{ width: `${usedShare * 100}%` }}
+              ~ )
+
+
+      AgentPanel(active={isAgentMode})
+
+      form(className={cn('relative composer brightness-110 flex flex-col gap-4 rounded-3xl p-4 sm:py-3 sm:ps-6 sm:pe-3', isAgentMode && 'hidden')} onSubmit={onSubmit})
+        if mode === '3d'
+          div(class="flex flex-col gap-3")
+            p(class="text-sm text-muted-foreground")
+              | Photos of one object, best on a plain background. Add them in order: front, back, left, right.
+            div(class="flex flex-wrap items-center gap-2" aria-label="Object photos")
+              each photo, index in photos key photo
+                figure(class="group/ref relative size-20 overflow-hidden rounded-xl bg-sunken")
+                  img(class="size-full object-contain" src={photo} alt={`${views3d[index]} view`})
+                  figcaption(class="absolute left-1.5 top-1 font-mono text-2xs text-white drop-shadow") #{views3d[index]}
+                  button(
+                    ~ type="button"
+                    ~ class="absolute inset-0 flex items-center justify-center bg-black/50 text-xs text-white opacity-0
+                    ~ transition-opacity group-hover/ref:opacity-100 focus-visible:opacity-100"
+                    ~ aria-label={`Remove ${views3d[index]} view`}
+                    ~ onClick={() => setPhotos((list) => list.filter((_, i) => i !== index))}
+                    ~ ) Remove
+              if photos.length < maxPhotos
+                label(
+                  ~ class="flex size-20 cursor-pointer flex-col items-center justify-center gap-1.5 rounded-xl border border-dashed border-line bg-background/16
+                  ~ text-xs text-muted-foreground/50 transition-colors hover:text-foreground focus-within:text-foreground"
+                  ~ )
+                  Icon(name='plus' size={11})
+                  span #{views3d[photos.length]}
+                  input(class="sr-only" type="file" accept="image/*" multiple onChange={addPhotos})
+        else
+          MotionTextarea(
+            ~ layout="size"
+            ~ transition={{ layout: { duration: 0.35, ease: [0.22, 1, 0.36, 1] } }}
+            ~ exit={{ height: 0, opacity: 0 }}
+            ~ class="prompt-textarea min-h-28 w-full resize-none overflow-hidden bg-transparent text-lg leading-relaxed outline-none
+            ~ placeholder:text-muted-foreground/60 border border-[#a0a0a030]! bg-background/20! rounded-lg px-2 py-1"
+            ~ aria-label="Prompt"
+            ~ placeholder={mode === 'image' ? 'A quiet alpine lake at sunrise, editorial photography' : 'A slow dolly through morning fog over the lake'}
+            ~ value={prompt}
+            ~ onInput={handlePromptInput}
+            ~ onKeyDown={onKeyDown}
             ~ )
 
+        if showImageUrl
+          input(
+            ~ className="field rounded-sm! bg-background/10! placeholder:text-muted-foreground/80!"
+            ~ type="url"
+            ~ aria-label="Image URL"
+            ~ placeholder={video.image === 'required'
+            ~   ? 'URL of start frame image '
+            ~   : video.id === 'seedanceFast' ? 'URL of start frame image  (optional)' : 'Reference image URL (optional)'}
+            ~ value={imageUrl}
+            ~ onInput={(event) => setImageUrl(event.currentTarget.value)}
+            ~ )
 
-    AgentPanel(active={isAgentMode})
-
-    form(className={cn('relative composer flex flex-col gap-4 rounded-3xl _bg-[#363636] p-4 sm:p-5', isAgentMode && 'hidden')} onSubmit={onSubmit})
-      if mode === '3d'
-        div(class="flex flex-col gap-3")
-          p(class="text-sm text-muted-foreground")
-            | Photos of one object, best on a plain background. Add them in order: front, back, left, right.
-          div(class="flex flex-wrap items-center gap-2" aria-label="Object photos")
-            each photo, index in photos key photo
-              figure(class="group/ref relative size-20 overflow-hidden rounded-xl bg-sunken")
-                img(class="size-full object-contain" src={photo} alt={`${views3d[index]} view`})
-                figcaption(class="absolute left-1.5 top-1 font-mono text-2xs text-white drop-shadow") #{views3d[index]}
+        if maxReferences > 0
+          div(class="flex flex-wrap items-center gap-2" aria-label="Reference images")
+            each ref, index in references.slice(0, maxReferences) key ref
+              figure(class="group/ref relative size-12 overflow-hidden rounded-xl bg-sunken")
+                img(class="size-full object-cover" src={ref} alt={`Reference image ${index + 1}`})
+                figcaption(class="absolute left-1 top-0.5 font-mono text-2xs text-white drop-shadow") #{index + 1}
                 button(
                   ~ type="button"
                   ~ class="absolute inset-0 flex items-center justify-center bg-black/50 text-xs text-white opacity-0
                   ~ transition-opacity group-hover/ref:opacity-100 focus-visible:opacity-100"
-                  ~ aria-label={`Remove ${views3d[index]} view`}
-                  ~ onClick={() => setPhotos((list) => list.filter((_, i) => i !== index))}
+                  ~ aria-label={`Remove reference image ${index + 1}`}
+                  ~ onClick={() => setReferences((list) => list.filter((_, i) => i !== index))}
                   ~ ) Remove
-            if photos.length < maxPhotos
+            if references.length < maxReferences
               label(
-                ~ class="flex size-20 cursor-pointer flex-col items-center justify-center gap-1.5 rounded-xl border border-dashed border-line bg-background/16
-                ~ text-xs text-muted-foreground/50 transition-colors hover:text-foreground focus-within:text-foreground"
+                ~ class="flex items-center gap-2 h-9 cursor-pointer rounded-full border border-dashed border-line px-4 text-xs
+                ~ text-muted-foreground transition-colors hover:text-foreground focus-within:text-foreground"
                 ~ )
-                Icon(name='plus' size={11})
-                span #{views3d[photos.length]}
-                input(class="sr-only" type="file" accept="image/*" multiple onChange={addPhotos})
-      else
-        MotionTextarea(
-          ~ layout="size"
-          ~ transition={{ layout: { duration: 0.35, ease: [0.22, 1, 0.36, 1] } }}
-          ~ exit={{ height: 0, opacity: 0 }}
-          ~ class="prompt-textarea min-h-28 w-full resize-none overflow-hidden bg-transparent text-lg leading-relaxed outline-none
-          ~ placeholder:text-muted-foreground/60"
-          ~ aria-label="Prompt"
-          ~ placeholder={mode === 'image' ? 'A quiet alpine lake at sunrise, editorial photography' : 'A slow dolly through morning fog over the lake'}
-          ~ value={prompt}
-          ~ onInput={handlePromptInput}
-          ~ onKeyDown={onKeyDown}
-          ~ )
+                Icon(name='plus' size={10})
+                span Add
+                input(class="sr-only" type="file" accept="image/*" multiple onChange={addReferences})
+            span(class="text-xs text-muted-foreground")
+              | Up to #{maxReferences} reference images
 
-      if showImageUrl
-        input(
-          ~ className="field rounded-sm! bg-background/10! placeholder:text-muted-foreground/80!"
-          ~ type="url"
-          ~ aria-label="Image URL"
-          ~ placeholder={video.image === 'required'
-          ~   ? 'Start frame image URL'
-          ~   : video.id === 'seedanceFast' ? 'Start frame image URL (optional)' : 'Reference image URL (optional)'}
-          ~ value={imageUrl}
-          ~ onInput={(event) => setImageUrl(event.currentTarget.value)}
-          ~ )
-
-      if maxReferences > 0
-        div(class="flex flex-wrap items-center gap-2" aria-label="Reference images")
-          each ref, index in references.slice(0, maxReferences) key ref
-            figure(class="group/ref relative size-12 overflow-hidden rounded-xl bg-sunken")
-              img(class="size-full object-cover" src={ref} alt={`Reference image ${index + 1}`})
-              figcaption(class="absolute left-1 top-0.5 font-mono text-2xs text-white drop-shadow") #{index + 1}
-              button(
-                ~ type="button"
-                ~ class="absolute inset-0 flex items-center justify-center bg-black/50 text-xs text-white opacity-0
-                ~ transition-opacity group-hover/ref:opacity-100 focus-visible:opacity-100"
-                ~ aria-label={`Remove reference image ${index + 1}`}
-                ~ onClick={() => setReferences((list) => list.filter((_, i) => i !== index))}
-                ~ ) Remove
-          if references.length < maxReferences
-            label(
-              ~ class="flex items-center gap-2 h-9 cursor-pointer rounded-full border border-dashed border-line px-4 text-xs
-              ~ text-muted-foreground transition-colors hover:text-foreground focus-within:text-foreground"
-              ~ )
-              Icon(name='plus' size={10})
-              span Add
-              input(class="sr-only" type="file" accept="image/*" multiple onChange={addReferences})
-          span(class="text-xs text-muted-foreground")
-            | Up to #{maxReferences} reference images
-
-      div(class="flex flex-wrap items-center gap-2")
-        select(
-          ~ className="field-select"
-          ~ aria-label="Model"
-          ~ value={mode === 'image' ? imageModel : mode === 'video' ? videoModel : model3d}
-          ~ onChange={(event) =>
-          ~   mode === 'image'
-          ~     ? setImageModel(event.currentTarget.value as ImageModel)
-          ~     : mode === 'video' && setVideoModel(event.currentTarget.value as VideoModel)}
-          ~ )
-          each m in modelOptions key m.id
-            option(value={m.id}) #{m.label}
-        if showAspect && mode !== '3d'
-          Chips(label="Aspect ratio" options={toChips(aspectRatios[mode])} value={aspect} onSelect={setAspect})
-        if showResolution
-          Chips(
-            ~ label="Resolution"
-            ~ options={toChips(resolutions)}
-            ~ value={resolution}
-            ~ onSelect={(value) => setResolution(value as Resolution)}
+        div(class="flex flex-wrap items-center gap-2")
+          select(
+            ~ className="field-select"
+            ~ aria-label="Model"
+            ~ value={mode === 'image' ? imageModel : mode === 'video' ? videoModel : model3d}
+            ~ onChange={(event) =>
+            ~   mode === 'image'
+            ~     ? setImageModel(event.currentTarget.value as ImageModel)
+            ~     : mode === 'video' && setVideoModel(event.currentTarget.value as VideoModel)}
             ~ )
-        if mode === '3d'
-          fragment
+            each m in modelOptions key m.id
+              option(value={m.id}) #{m.label}
+          if showAspect && mode !== '3d'
+            Chips(label="Aspect ratio" options={toChips(aspectRatios[mode])} value={aspect} onSelect={setAspect})
+          if showResolution
             Chips(
-              ~ label="Texture"
-              ~ options={[{ value: 'on', label: 'Textured' }, { value: 'off', label: 'Geometry' }]}
-              ~ value={texture ? 'on' : 'off'}
-              ~ onSelect={(value) => setTexture(value === 'on')}
+              ~ label="Resolution"
+              ~ options={toChips(resolutions)}
+              ~ value={resolution}
+              ~ onSelect={(value) => setResolution(value as Resolution)}
               ~ )
+          if mode === '3d'
+            fragment
+              Chips(
+                ~ label="Texture"
+                ~ options={[{ value: 'on', label: 'Textured' }, { value: 'off', label: 'Geometry' }]}
+                ~ value={texture ? 'on' : 'off'}
+                ~ onSelect={(value) => setTexture(value === 'on')}
+                ~ )
+              Chips(
+                ~ label="3D resolution"
+                ~ options={toChips(resolutions3d)}
+                ~ value={resolution3d}
+                ~ onSelect={(value) => setResolution3d(value as Resolution3D)}
+                ~ )
+              Chips(
+                ~ label="Format"
+                ~ options={toChips(formats3d)}
+                ~ value={format3d}
+                ~ onSelect={(value) => setFormat3d(value as Model3DFormat)}
+                ~ )
+          if mode === 'video'
             Chips(
-              ~ label="3D resolution"
-              ~ options={toChips(resolutions3d)}
-              ~ value={resolution3d}
-              ~ onSelect={(value) => setResolution3d(value as Resolution3D)}
+              ~ label="Duration"
+              ~ options={toChips(durations, 's')}
+              ~ value={String(duration)}
+              ~ onSelect={(value) => setDuration(Number(value) as Duration)}
               ~ )
+          if stepOptions
             Chips(
-              ~ label="Format"
-              ~ options={toChips(formats3d)}
-              ~ value={format3d}
-              ~ onSelect={(value) => setFormat3d(value as Model3DFormat)}
+              ~ label="Steps"
+              ~ options={toChips(stepOptions, ' steps')}
+              ~ value={String(steps)}
+              ~ onSelect={(value) => setSteps(Number(value))}
               ~ )
-        if mode === 'video'
-          Chips(
-            ~ label="Duration"
-            ~ options={toChips(durations, 's')}
-            ~ value={String(duration)}
-            ~ onSelect={(value) => setDuration(Number(value) as Duration)}
-            ~ )
-        if stepOptions
-          Chips(
-            ~ label="Steps"
-            ~ options={toChips(stepOptions, ' steps')}
-            ~ value={String(steps)}
-            ~ onSelect={(value) => setSteps(Number(value))}
-            ~ )
-        div(class="ml-auto flex items-center gap-3")
-
-          button(
-            ~ type="submit"
-            ~ class="inline-flex h-9 items-center rounded-full text-primary px-4 text-sm
-            ~ transition hover:opacity-85 active:scale-[0.98]"
-            ~ )
-            Icon(name='enter' size={16})
+          div(class="absolute bottom-0 right-3 ml-auto flex items-center _bg-mac-blue")
+            button(
+              ~ type="submit"
+              ~ class="inline-flex h-8 items-center rounded-full text-primary px-6.5 text-sm
+              ~ transition hover:opacity-85 active:scale-[0.98]"
+              ~ )
+              Icon(name='enter' size={16} className='text-red-600')
 
 
-    if errors.length && !isAgentMode
-      div(class="-mt-6 flex flex-col gap-2" aria-label="Errors")
-        each notice in errors key notice.id
-          Callout(title={notice.title} message={notice.message} onDismiss={() => dismissError(notice.id)})
+      if errors.length && !isAgentMode
+        div(class="-mt-6 flex flex-col gap-2" aria-label="Errors")
+          each notice in errors key notice.id
+            Callout(title={notice.title} message={notice.message} onDismiss={() => dismissError(notice.id)})
 
-    if jobs.length && !isAgentMode
-      section(class="grid grid-cols-1 gap-x-5 gap-y-10 sm:grid-cols-2" aria-label="Generations")
-        each job in jobs key job.id
-          JobCard(job={job} onUpdate={updateJob} onAnimate={animate})
-    elseif !isAgentMode
-      p(class="py-16 text-center font-mono text-2xs uppercase tracking-[0.25em] text-muted-foreground/70")
-        | Your generations will appear here
+      if jobs.length && !isAgentMode
+        section(class="grid grid-cols-1 gap-x-5 gap-y-10 sm:grid-cols-2" aria-label="Generations")
+          each job in jobs key job.id
+            JobCard(job={job} onUpdate={updateJob} onAnimate={animate})
+      elseif !isAgentMode
+        p(class="py-16 text-center font-mono text-2xs uppercase tracking-[0.25em] text-muted-foreground/70")
+          | Your generations will appear here
 
-  aside(className='max-w-xs flex flex-col items-end w-full h-screen pt-36 pb-10 px-2')
-    if usage
-      div(className='text-right space-y-4 font-mono text-2xs tracking-widest')
-        div(className='space-x-2 flex items-center justify-end')
-          span(className='') #{formatNeurons(usage.remaining)}
-          div(className='relative flex items-center justify-center')
-            span(className='font-[200] text-[#4bd3ab] text-xs leading-2') ⎯
-            span(className='text-[#00AC86] text-xs leading-2 absolute blur-[4px]') ⎯
+    aside(className='max-w-xs flex flex-col items-end w-full h-screen pt-36 pb-10 px-2')
+      if usage
+        div(className='text-right space-y-4 font-mono text-2xs tracking-widest')
+          div(className='space-x-2 flex items-center justify-end')
+            span(className='') #{formatNeurons(usage.remaining)}
+            div(className='relative flex items-center justify-center')
+              span(className='font-[200] text-[#4bd3ab] text-xs leading-2') ⎯
+              span(className='text-[#00AC86] text-xs leading-2 absolute blur-[4px]') ⎯
 
-        div(className='space-x-2 flex items-center justify-end')
-          span(className='') #{formatNeurons(usage.used)}
-          div(className='relative flex items-center justify-center')
-            span(className='text-[#e27952] text-xs leading-2') ⎯
-            span(className='text-[#F95B00] text-xs leading-2 absolute blur-[4px]') ⎯
+          div(className='space-x-2 flex items-center justify-end')
+            span(className='') #{formatNeurons(usage.used)}
+            div(className='relative flex items-center justify-center')
+              span(className='text-[#e27952] text-xs leading-2') ⎯
+              span(className='text-[#F95B00] text-xs leading-2 absolute blur-[4px]') ⎯

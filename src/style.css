@@ -316,6 +316,12 @@ a {
 .composer:focus-within {
   border-color: color-mix(in oklch, var(--foreground) 25%, transparent);
 }
+.composer {
+  background-image: url('/prompt-textarea-opt.svg');
+  background-position: center;
+  background-repeat: no-repeat;
+  background-size: 100% 100%;
+}
 .prompt-textarea {
   field-sizing: content;
 }

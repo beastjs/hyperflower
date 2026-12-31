@@ -68,17 +68,17 @@ setup
     }
   }
 
-section(class={cn('flex min-h-[65vh] flex-col gap-4 rounded-3xl bg-[#363636] p-4 sm:p-5', !active && 'hidden')} aria-label="Hyperflower Agent")
-  header(class="flex items-center justify-between gap-4")
+section(class={cn('flex min-h-[65vh] flex-col gap-4 rounded-3xl bg-[#363636] p-4 sm:p-5 sm:pb-5.5', !active && 'hidden')} aria-label="Hyperflower Agent")
+  header(class="flex items-start justify-between gap-4")
     div(class="space-y-1")
       h2(class="text-sm font-medium") Hyperflower Agent
       p(class="font-mono text-[10px] uppercase tracking-widest text-muted-foreground") Seed 2.1 Turbo
-    button(type="button" class="text-xs text-muted-foreground transition-colors hover:text-foreground disabled:opacity-40" disabled={sending} onClick={startNewChat}) New chat
+    button(type="button" class="font-[450] text-muted-foreground text-xs transition-colors hover:text-foreground disabled:opacity-40" disabled={sending} onClick={startNewChat}) ✛ New
 
   div(class="flex min-h-[40vh] flex-1 flex-col gap-3 overflow-y-auto pr-1" aria-live="polite" aria-label="Conversation")
     each message in messages key message.id
       div(class={cn('flex', message.role === 'user' ? 'justify-end' : 'justify-start')})
-        p(class={cn('max-w-[85%] whitespace-pre-wrap rounded-2xl px-4 py-3 text-sm leading-relaxed', message.role === 'user' ? 'bg-[#4CA5FA]/15 text-foreground' : 'bg-background/40 text-foreground/90')}) #{message.content}
+        p(class={cn('max-w-[85%] whitespace-pre-wrap rounded-2xl px-4 py-3 text-base leading-relaxed', message.role === 'user' ? 'bg-background/0 text-foreground' : 'bg-background text-foreground')}) #{message.content}
     if sending
       p(class="self-start rounded-2xl bg-background/40 px-4 py-3 text-xs text-muted-foreground" aria-label="Agent is replying") Thinking…
     div(ref={setEndOfMessages})
@@ -86,7 +86,7 @@ section(class={cn('flex min-h-[65vh] flex-col gap-4 rounded-3xl bg-[#363636] p-4
   if error
     p(class="text-sm text-destructive" role="alert") #{error}
 
-  form(class="flex items-end gap-3 rounded-2xl border border-white/10 bg-background/30 p-3" onSubmit={send})
+  form(class="flex items-end gap-3 rounded-xl brightness-115 border border-[#a0a0a030] bg-background/20 p-3" onSubmit={send})
     textarea(
       ~ class="max-h-40 min-h-12 flex-1 resize-y bg-transparent px-1 py-2 text-sm leading-relaxed outline-none placeholder:text-muted-foreground/60"
       ~ aria-label="Message the agent"
