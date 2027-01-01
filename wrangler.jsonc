@@ -1,0 +1,13 @@
+{
+  // Static public preview only. The Vite development API and database are not deployed.
+  // Build using VITE_PUBLIC_PREVIEW=true bun run build before deploying.
+  "name": "imagine-chaos",
+  "account_id": "3e5e21a8e670deeba6401b80e003df01",
+  "compatibility_date": "2026-12-22",
+  "workers_dev": true,
+  "preview_urls": false,
+  "assets": {
+    "directory": "./dist",
+    "not_found_handling": "none"
+  }
+}

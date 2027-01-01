@@ -9,7 +9,7 @@ import { apiMiddleware } from "./src/server/api";
 // Serves /api/* from the dev and preview servers.
 const api = (): Plugin => ({
   name: "hyperflower-api",
-  configureServer: (server) => void server.middlewares.use(apiMiddleware),
+  configureServer: (server) => void server.middlewares.use((req, res, next) => apiMiddleware(req, res, next, true)),
   configurePreviewServer: (server) => void server.middlewares.use(apiMiddleware),
 });
 

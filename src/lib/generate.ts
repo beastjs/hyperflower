@@ -1,5 +1,8 @@
+import type { PromptSections } from './prompt-sections'
 // Browser-side helpers for the generation UI. Type-only imports keep hf/server code out of the bundle.
 import type { GenerateRequest, NeuronUsage, RunEvent } from '@/server/api'
+import type { WorkflowTrace } from './generation-debug'
+import { colorMoodPrompt, type ColorMood } from './color-mood'
 import type { Ark3DModel, ArkModel, ArkVideoModel, Model3D, Model3DFormat } from './ark'
 import type { CloudflareModel } from './cloudflare'
 import { estimateNeurons } from './cloudflare/pricing'
@@ -96,6 +99,7 @@ export const durations: Duration[] = [5] // , 10
 export type Settings = {
   mode: Mode
   prompt: string
+  colorMood?: ColorMood
   imageModel: ImageModel
   videoModel: VideoModel
   aspect: string
@@ -117,7 +121,7 @@ const isUrl = (value: string) => /^https?:\/\/\S+$/.test(value)
 
 /** Build the API request, or return a message describing what is missing. */
 export function buildRequest(s: Settings): GenerateRequest | string {
-  const prompt = s.prompt.trim()
+  const prompt = s.mode === '3d' ? s.prompt.trim() : colorMoodPrompt(s.prompt.trim(), s.colorMood)
   const imageUrl = s.imageUrl.trim()
 
   if (s.mode === 'image') {
@@ -210,10 +214,14 @@ export function estimateSettingsNeurons(s: Settings): number | undefined {
 
 export type Job = {
   id: string
+  createdAt?: number
   runId?: string
   kind: Mode
   label: string
   prompt: string
+  enhancedPrompt?: string
+  promptSections?: PromptSections
+  colorMood?: ColorMood
   aspect: string
   status: 'pending' | 'done' | 'error'
   stage: string
@@ -227,12 +235,12 @@ export type Job = {
 
 /** Background runs return a runId to follow; fast providers return the images directly. */
 export type GenerationStart =
-  { runId: string } | { images: string[]; neurons?: number } | { video: string } | { model3d: Model3D }
+  ({ runId: string } | { images: string[]; neurons?: number } | { video: string } | { model3d: Model3D }) & { enhancedPrompt?: string; promptSections?: PromptSections }
 
-export async function startGeneration(request: GenerateRequest): Promise<GenerationStart> {
+export async function startGeneration(request: GenerateRequest, debugId?: string): Promise<GenerationStart> {
   const res = await fetch('/api/generate', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...(debugId && { 'X-Hyperflower-Debug-Id': debugId }) },
     body: JSON.stringify(request)
   })
   const body = (await res.json().catch(() => ({}))) as Partial<{
@@ -242,16 +250,68 @@ export async function startGeneration(request: GenerateRequest): Promise<Generat
     video: string
     model3d: Model3D
     error: string
+    enhancedPrompt: string
+    promptSections: PromptSections
   }>
-  if (res.ok && body.runId) return { runId: body.runId }
-  if (res.ok && body.images?.length) return { images: body.images, neurons: body.neurons }
-  if (res.ok && body.video) return { video: body.video }
-  if (res.ok && body.model3d) return { model3d: body.model3d }
+  const metadata = { enhancedPrompt: body.enhancedPrompt, promptSections: body.promptSections }
+  if (res.ok && body.runId) return { runId: body.runId, ...metadata }
+  if (res.ok && body.images?.length) return { images: body.images, neurons: body.neurons, ...metadata }
+  if (res.ok && body.video) return { video: body.video, ...metadata }
+  if (res.ok && body.model3d) return { model3d: body.model3d, ...metadata }
   throw new Error(body.error ?? `Request failed (${res.status})`)
 }
 
+/** Poll only this local developer trace; never talks to a provider. */
+export function watchGenerationDebug(id: string, onTrace: (trace: WorkflowTrace) => void) {
+  let stopped = false
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const read = async () => {
+    try {
+      const res = await fetch(`/api/debug/generation/${encodeURIComponent(id)}`, { cache: 'no-store', signal: AbortSignal.timeout(2000) })
+      if (res.ok) onTrace(await res.json() as WorkflowTrace)
+    } catch { /* Debug transport must never affect generation. */ }
+  }
+  const poll = async () => {
+    await read()
+    if (!stopped) timer = setTimeout(poll, 350)
+  }
+  // Push real stage changes immediately; fall back to snapshots if the stream fails.
+  const source = new EventSource(`/api/debug/generation/${encodeURIComponent(id)}/events`)
+  source.onmessage = event => {
+    if (stopped) return
+    try {
+      const trace = JSON.parse(event.data) as WorkflowTrace
+      onTrace(trace)
+      if (['queued', 'complete', 'failed', 'cancelled'].includes(trace.events.at(-1)?.stage ?? '')) source.close()
+    } catch { /* Ignore malformed debug-only messages. */ }
+  }
+  source.onerror = () => {
+    source.close()
+    if (!stopped) void poll()
+  }
+  return async () => {
+    stopped = true
+    source.close()
+    if (timer !== undefined) clearTimeout(timer)
+    await read()
+  }
+}
+
 /** Ark's file host sends no CORS headers, so the browser reads model files through our API. */
-export const proxiedFileUrl = (url: string) => `/api/files?url=${encodeURIComponent(url)}`
+export const isLocalMedia = (url: string) => url.startsWith('/api/local-library/media/')
+export const proxiedFileUrl = (url: string) => isLocalMedia(url) ? url : `/api/files?url=${encodeURIComponent(url)}`
+
+export async function loadLocalJobs(): Promise<Job[]> {
+  const response = await fetch('/api/local-library', { cache: 'no-store' })
+  if (!response.ok) throw new Error('Could not load the local gallery.')
+  return ((await response.json()) as { jobs: Job[] }).jobs
+}
+export async function saveLocalJob(job: Job): Promise<Job> {
+  const response = await fetch('/api/local-library', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(job) })
+  const body = await response.json() as { job?: Job; error?: string }
+  if (!response.ok || !body.job) throw new Error(body.error ?? 'Could not save generation locally.')
+  return body.job
+}
 
 export async function fetchNeuronUsage(): Promise<NeuronUsage | undefined> {
   const res = await fetch('/api/usage/neurons').catch(() => undefined)

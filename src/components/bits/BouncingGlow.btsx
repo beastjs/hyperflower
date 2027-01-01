@@ -1,0 +1,21 @@
+import GlowCursor from '@/components/bits/GlowCursor.btsx'
+
+props { palette }: { palette?: readonly string[] }
+
+// Drive the same fluid simulation as the pointer glow with an autonomous emitter.
+div(className="absolute inset-0 pointer-events-none" data-bouncing-glow="")
+  GlowCursor(
+    ~ autoBounce
+    ~ palette={palette}
+    ~ color={palette?.[0] ?? "#419cff"}
+    ~ intensity={0.5}
+    ~ linger={1}
+    ~ trailWidth={0.28}
+    ~ glow={0.6}
+    ~ followSpeed={1}
+    ~ clickBurst={false}
+    ~ quality="low"
+    ~ maxDevicePixelRatio={1}
+    ~ theme="dark"
+    ~ blendMode="normal"
+    ~ )

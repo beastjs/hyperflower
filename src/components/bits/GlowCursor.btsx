@@ -1,5 +1,6 @@
 module "use client";
 import { useEffect, useRef } from "octane";
+import { bounceAxis, reboundVelocity, splitRebound, glowImpactStrength, withBounceSpeed, randomGlowSpawn, proximityDeflections, easeBounceSpeed, softenedWallPosition, loadingBallColors } from "@/lib/bouncing-glow";
 import type { HTMLAttributes, CSSProperties, OctaneNode } from "octane";
 module
   interface GlowCursorProps extends Omit<HTMLAttributes<HTMLDivElement>, "color"> {
@@ -18,6 +19,8 @@ module
     ~ blendMode?: CSSProperties["mixBlendMode"];
     ~ maxDevicePixelRatio?: number;
     ~ enabled?: boolean;
+    ~ autoBounce?: boolean;
+    ~ palette?: readonly string[];
     ~ children?: OctaneNode;
     ~ }
   type Quality = "low" | "medium" | "high";
@@ -118,6 +121,30 @@ module
     vec2 dir = len > 1e-6 ? ab / len : vec2(1.0, 0.0);
     vec2 ap = p - a;
     vec3 base = texture(uTarget, vUv).xyz;
+    // Directional takeoff wake: two small, opposite-sign vortices downstream
+    // behind the moving light, with an axial exhaust impulse between them.
+    if (uMode > 4.5) {
+      float along = dot(ap, dir);
+      float across = dot(ap, vec2(-dir.y, dir.x));
+      float spread = mix(uRadius * 0.7, uWide, clamp(along / max(len, 1e-6), 0.0, 1.0));
+      float twin = sweep(along, len, across - spread, uRadius) + sweep(along, len, across + spread, uRadius);
+      outColor = vec4(base + uValue * twin, 1.0);
+      return;
+    }
+    if (uMode > 3.5) {
+      vec2 n = vec2(-dir.y, dir.x);
+      vec2 center = a + dir * len * 0.58;
+      vec2 dl = p - (center + n * uRadius * 0.72);
+      vec2 dr = p - (center - n * uRadius * 0.72);
+      float inv = 1.0 / max(uRadius, 1e-6);
+      float wl = exp(-dot(dl, dl) * inv * inv);
+      float wr = exp(-dot(dr, dr) * inv * inv);
+      vec2 opposite = (vec2(-dl.y, dl.x) * wl - vec2(-dr.y, dr.x) * wr) * inv;
+      float axial = exp(-dot(p-center, p-center) * inv * inv * 0.48);
+      vec2 impulse = (opposite * 0.72 + dir * axial * 0.55) * uValue.xy * uStrength;
+      outColor = vec4(base + vec3(impulse, 0.0), 1.0);
+      return;
+    }
     if (uMode > 1.5) {
       float along = dot(ap, dir);
       float across = dot(ap, vec2(-dir.y, dir.x));
@@ -216,7 +243,13 @@ module
   uniform vec3 uSecondary;
   uniform float uIntensity;
   uniform float uHotspot;
+  uniform float uMulticolor;
   vec3 shade(vec3 dye) {
+    if (uMulticolor > 0.5) {
+      vec3 color = max(dye, vec3(0.0));
+      float peak = max(color.r, max(color.g, color.b));
+      return (color + vec3(peak * peak * 0.08 * uHotspot)) * uIntensity;
+    }
     float energy = max(dye.x, 0.0);
     float heat = clamp(dye.y, 0.0, energy);
     float gas = max(dye.z, 0.0);
@@ -351,10 +384,13 @@ module
     return [r + m, g + m, b + m];
   };
 
-props { color = "#5f8bff", secondaryColor, intensity = 1.3, trailWidth = 3, linger = 1.4, glow = 1.2, hotspot = 0.8, followSpeed = 0.6, grain = 0, clickBurst = true, quality = "high", theme = "dark", blendMode, maxDevicePixelRatio = 2, enabled = true, children, className = "", style, ...rest }: GlowCursorProps
+props { color = "#5f8bff", secondaryColor, intensity = 1.3, trailWidth = 3, linger = 1.4, glow = 1.2, hotspot = 0.8, followSpeed = 0.6, grain = 0, clickBurst = true, quality = "high", theme = "dark", blendMode, maxDevicePixelRatio = 2, enabled = true, autoBounce = false, palette, children, className = "", style, ...rest }: GlowCursorProps
 setup
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const ballRef = useRef<HTMLSpanElement | null>(null);
+  const ballLayerRef = useRef<HTMLDivElement | null>(null);
+  const spawnRef = useRef(randomGlowSpawn());
   const settingsRef = useRef<Settings>(null as unknown as Settings);
 
   settingsRef.current = {
@@ -377,6 +413,7 @@ setup
   useEffect(() => {
     const container = containerRef.current;
     const canvas = canvasRef.current;
+    if (autoBounce && window.matchMedia("(prefers-reduced-motion: reduce)").matches) return undefined;
     const gl = canvas?.getContext("webgl2", {
       alpha: true,
       premultipliedAlpha: true,
@@ -452,7 +489,11 @@ setup
       ready: false,
       bursts: [] as [
         number,
-        number
+        number,
+        number[]?,
+        number?,
+        number?,
+        number?
       ][],
       active: -Infinity,
       time: 0,
@@ -463,6 +504,67 @@ setup
     let last = 0;
     let alive = true;
     let visible = true;
+    type Ball = { x: number; y: number; vx: number; vy: number; tint: number[]; color: string; node: HTMLSpanElement; emitter: typeof state.emitter; hits: number; splitAt: number; pendingSpeed: number; flybyBoost: number; wake?: { x: number; y: number; strength: number } };
+    const balls: Ball[] = [];
+    const ballColors = loadingBallColors(palette);
+    const ballCap = ballColors.length;
+    const makeBall = (x: number, y: number, vx: number, vy: number, splitAt = 1, pendingSpeed = 0, flybyBoost = 0) => {
+      const color = ballColors[balls.length];
+      const node = balls.length === 0 ? ballRef.current : document.createElement("span");
+      if (!node || !ballLayerRef.current) return;
+      if (balls.length) ballLayerRef.current.appendChild(node);
+      node.className = "absolute pointer-events-none rounded-full";
+      Object.assign(node.style, { width: "6px", height: "6px", left: "0", top: "0", backgroundColor: color, backgroundImage: `radial-gradient(circle, #ffffff 0%, #ffffff 20%, ${color} 65%, ${color} 100%)`, boxShadow: `0 0 4px #ffffff, 0 0 10px ${color}, 0 0 20px ${color}`, transform: `translate3d(${x - 3}px, ${y - 3}px, 0)` });
+      balls.push({ x, y, vx, vy, tint: toRgb(color, state.color), color, node, hits: 0, splitAt, pendingSpeed, flybyBoost, emitter: { x, y, px: x, py: y, vx: 0, vy: 0, travelled: 0 } });
+    };
+    const moveBalls = (dt: number) => {
+      const edge = 6;
+      if (!balls.length) makeBall(state.width * spawnRef.current.x, state.height * spawnRef.current.y, 95, 73);
+      for (const ball of balls) {
+        if (!ball.pendingSpeed) continue;
+        const base = withBounceSpeed(ball.vx, ball.vy, Math.max(20, Math.hypot(ball.vx, ball.vy) - ball.flybyBoost));
+        const eased = easeBounceSpeed(base.vx, base.vy, ball.pendingSpeed, dt);
+        Object.assign(ball, withBounceSpeed(eased.vx, eased.vy, Math.hypot(eased.vx, eased.vy) + ball.flybyBoost));
+        ball.pendingSpeed = eased.pending;
+      }
+      const deflections = proximityDeflections(balls, dt, Math.min(140, Math.min(state.width, state.height) * 0.44));
+      balls.forEach((ball, i) => Object.assign(ball, deflections[i]));
+      for (const ball of [...balls]) {
+        ball.x = Math.max(edge, Math.min(state.width - edge, ball.x));
+        ball.y = Math.max(edge, Math.min(state.height - edge, ball.y));
+        const a = bounceAxis(ball.x, ball.vx, dt, edge, state.width - edge);
+        const b = bounceAxis(ball.y, ball.vy, dt, edge, state.height - edge);
+        ball.x = a.position; ball.y = b.position;
+        const incomingSpeed = Math.hypot(ball.vx, ball.vy);
+        ball.vx = a.velocity; ball.vy = b.velocity;
+        if (a.collided || b.collided) {
+          const baseSpeed = Math.max(20, incomingSpeed - ball.flybyBoost);
+          const base = withBounceSpeed(a.velocity, b.velocity, baseSpeed);
+          const vx = a.collided ? reboundVelocity(base.vx, a.velocity > 0 ? "left" : "right") : base.vx;
+          const vy = b.collided ? reboundVelocity(base.vy, b.velocity > 0 ? "top" : "bottom") : base.vy;
+          ball.pendingSpeed = Math.hypot(vx, vy) - baseSpeed;
+          Object.assign(ball, withBounceSpeed(vx, vy, incomingSpeed));
+          ball.hits++;
+          if (balls.length < ballCap && ball.hits >= ball.splitAt) {
+            const split = splitRebound(ball.vx, ball.vy, a.collided, b.collided);
+            ball.vx = split.parent.vx; ball.vy = split.parent.vy;
+            ball.hits = 0;
+            ball.splitAt++;
+            makeBall(ball.x, ball.y, split.child.vx, split.child.vy, ball.splitAt, ball.pendingSpeed, ball.flybyBoost);
+          }
+          const wakeVelocity = withBounceSpeed(ball.vx, ball.vy, Math.max(20, Math.hypot(ball.vx, ball.vy) + ball.pendingSpeed));
+          ball.wake = { x: softenedWallPosition(ball.x, edge, state.width - edge), y: softenedWallPosition(ball.y, edge, state.height - edge), strength: glowImpactStrength(wakeVelocity.vx, wakeVelocity.vy) };
+        }
+        const x = softenedWallPosition(ball.x, edge, state.width - edge);
+        const y = softenedWallPosition(ball.y, edge, state.height - edge);
+        // Wake appears behind the departing ball, never as an impact flash ahead of it.
+        if (ball.wake && Math.hypot(x - ball.wake.x, y - ball.wake.y) >= 15) {
+          state.bursts.push([x, y, ball.tint, ball.wake.strength, x - ball.wake.x, y - ball.wake.y]);
+          ball.wake = undefined;
+        }
+        ball.node.style.transform = `translate3d(${x - 3}px, ${y - 3}px, 0)`;
+      }
+    };
     const toRgb = (value: string, fallback: number[]): number[] => {
       if (!probeContext || !value)
         return fallback;
@@ -643,8 +745,9 @@ setup
       return [(vx * velocity.read.width) / state.width, (-vy * velocity.read.height) / state.height];
     };
     const lightRadius = (s: Settings) => Math.max(s.trailWidth * 0.5, (state.height / (state.targets as Targets).dye.read.height) * 0.9);
-    const emit = (s: Settings, dt: number, now: number) => {
-      const { emitter, pointer } = state;
+    const emit = (s: Settings, dt: number, now: number, ball?: Ball) => {
+      const emitter = ball?.emitter ?? state.emitter;
+      const pointer = ball ? { x: softenedWallPosition(ball.x, 6, state.width - 6), y: softenedWallPosition(ball.y, 6, state.height - 6) } : state.pointer;
       const { velocity, dye } = state.targets as Targets;
       emitter.px = emitter.x;
       emitter.py = emitter.y;
@@ -670,33 +773,55 @@ setup
         return;
       const radius = lightRadius(s);
       if (!reduce) {
-        const target = toGrid(dx / Math.max(dt, 1e-3), dy / Math.max(dt, 1e-3));
-        splat(velocity, emitter.px, emitter.py, emitter.x, emitter.y, radius * 4 + 18, [target[0], target[1], 0], 3, FLOW * 0.6);
+        const wake = autoBounce ? -0.4 : 1;
+        const target = toGrid(wake * dx / Math.max(dt, 1e-3), wake * dy / Math.max(dt, 1e-3));
+        splat(velocity, emitter.px, emitter.py, emitter.x, emitter.y, radius * 4 + 18, [target[0], target[1], 0], 3, FLOW * (autoBounce ? 0.38 : 0.6));
+
       }
-      splat(dye, emitter.px, emitter.py, emitter.x, emitter.y, radius, [5.6, 5.6, 0.7], 2, 1, radius * 5 + 6);
+      splat(dye, emitter.px, emitter.py, emitter.x, emitter.y, radius, ball ? ball.tint.map(value => value * 5.6) : [5.6, 5.6, 0.7], 2, 1, ball ? radius : radius * 5 + 6);
       state.active = now;
     };
-    const burst = (s: Settings, x: number, y: number, now: number) => {
+    const takeoffBurst = (s: Settings, x: number, y: number, now: number, tint: number[], strength: number, vx: number, vy: number) => {
       const { velocity, dye } = state.targets as Targets;
-      const radius = lightRadius(s);
+      const speed = Math.max(1, Math.hypot(vx, vy));
+      const dx = vx / speed, dy = vy / speed;
+      const reach = Math.min(18, Math.hypot(vx, vy));
+      const tx = Math.max(6, Math.min(state.width - 6, x - dx * 3));
+      const ty = Math.max(6, Math.min(state.height - 6, y - dy * 3));
+      const bx = Math.max(3, Math.min(state.width - 3, x - dx * reach));
+      const by = Math.max(3, Math.min(state.height - 3, y - dy * reach));
+      const radius = lightRadius(s) * Math.sqrt(strength);
+      if (!reduce) {
+        const impulse = 70 * strength;
+        const grid = toGrid(impulse, impulse);
+        splat(velocity, tx, ty, bx, by, 8 + 6 * Math.sqrt(strength), [Math.abs(grid[0]), Math.abs(grid[1]), 0], 4, 0.85);
+      }
+      const spread = 3 + 2 * Math.sqrt(strength);
+      splat(dye, tx, ty, bx, by, radius * 1.05, tint.map(value => value * 0.65 * strength), 5, 1, spread);
+      state.active = now;
+    };
+    const burst = (s: Settings, x: number, y: number, now: number, tint?: number[], strength = 1) => {
+      const { velocity, dye } = state.targets as Targets;
+      const radius = lightRadius(s) * Math.sqrt(strength);
       const jets = 6;
       const base = Math.random() * Math.PI * 2;
       for (let k = 0; k < jets; k++) {
         const angle = base + (k / jets) * Math.PI * 2 + (Math.random() - 0.5) * 0.5;
         const cx = Math.cos(angle);
         const cy = Math.sin(angle);
-        const reach = 20 + Math.random() * 14;
+        const reach = (20 + Math.random() * 14) * Math.sqrt(strength);
         const ax = x + cx * 3;
         const ay = y + cy * 3;
         const bx = x + cx * reach;
         const by = y + cy * reach;
         if (!reduce) {
-          const target = toGrid(Math.cos(angle + 0.6) * 760, Math.sin(angle + 0.6) * 760);
+          const swirl = 0.6;
+          const target = toGrid(Math.cos(angle + swirl) * 760 * strength, Math.sin(angle + swirl) * 760 * strength);
           splat(velocity, ax, ay, bx, by, 18, [target[0], target[1], 0], 1, 0.9);
         }
-        splat(dye, ax, ay, bx, by, radius * 1.1, [2.4, 2.4, 0.3], 0, 1, radius * 5 + 6);
+        splat(dye, ax, ay, bx, by, radius * 1.1, tint ? tint.map(value => value * 2.4 * strength) : [2.4, 2.4, 0.3], 0, 1, tint ? radius * 1.1 : radius * 5 + 6);
       }
-      splat(dye, x, y, x + 0.01, y, radius * 2.2, [1.8, 1.8, 0.4], 0, 1, radius * 7 + 10);
+      splat(dye, x, y, x + 0.01, y, radius * 2.2, tint ? tint.map(value => value * 1.8 * strength) : [1.8, 1.8, 0.4], 0, 1, tint ? radius * 2.2 : radius * 7 + 10);
       state.active = now;
     };
     const step = (s: Settings, dt: number) => {
@@ -732,7 +857,7 @@ setup
         draw(velocity.write);
         velocity.swap();
       }
-      const decay = [
+      const decay = autoBounce ? [Math.exp((-dt * 4.6) / s.linger), Math.exp((-dt * 4.6) / s.linger), Math.exp((-dt * 4.6) / s.linger), 1] : [
         Math.exp((-dt * 4.6) / (s.linger * 0.8)),
         Math.exp((-dt * 4.6) / (s.linger * 0.2)),
         Math.exp((-dt * 4.6) / (s.linger * 1.2)),
@@ -777,6 +902,7 @@ setup
       gl.uniform3f(u.uSecondary, state.secondary[0], state.secondary[1], state.secondary[2]);
       gl.uniform1f(u.uIntensity, s.intensity);
       gl.uniform1f(u.uHotspot, s.hotspot);
+      gl.uniform1f(u.uMulticolor, autoBounce ? 1 : 0);
     };
     const render = (s: Settings) => {
       const { dye, bloom } = state.targets as Targets;
@@ -826,6 +952,7 @@ setup
       const dt = last ? Math.min(1 / 30, (now - last) / 1000) : 1 / 60;
       last = now;
       state.time += dt;
+      if (autoBounce) moveBalls(dt);
       const wanted = Math.min(window.devicePixelRatio || 1, Math.max(0.5, s.maxDevicePixelRatio || 2));
       if (Math.abs(wanted - state.ratio) > 0.01)
         resize();
@@ -833,20 +960,21 @@ setup
       resolveColors(s);
       gl.bindVertexArray(vao);
       gl.disable(gl.BLEND);
-      if (state.ready)
+      if (autoBounce) {
+        for (const ball of balls) emit(s, dt, now, ball);
+      } else if (state.ready)
         emit(s, dt, now);
       while (state.bursts.length) {
-        const [x, y] = state.bursts.shift() as [
-          number,
-          number
-        ];
-        burst(s, x, y, now);
+        const [x, y, tint, strength, vx, vy] = state.bursts.shift()!;
+        if (autoBounce && tint && strength !== undefined && vx !== undefined && vy !== undefined)
+          takeoffBurst(s, x, y, now, tint, strength, vx, vy);
+        else burst(s, x, y, now, tint, strength);
       }
       step(s, dt);
       render(s);
       const quiet = now - state.active > s.linger * 1200 + 900;
       const resting = Math.hypot(state.emitter.vx, state.emitter.vy) < 1;
-      if (quiet && resting) {
+      if (!autoBounce && quiet && resting) {
         clearTargets();
         blank();
         last = 0;
@@ -919,15 +1047,19 @@ setup
       }
     });
     intersection.observe(container);
-    window.addEventListener("pointermove", onPointerMove, { passive: true });
-    window.addEventListener("pointerdown", onPointerDown, { passive: true });
-    document.documentElement.addEventListener("pointerleave", onPointerLeave);
+    if (!autoBounce) {
+      window.addEventListener("pointermove", onPointerMove, { passive: true });
+      window.addEventListener("pointerdown", onPointerDown, { passive: true });
+      document.documentElement.addEventListener("pointerleave", onPointerLeave);
+    }
     document.addEventListener("visibilitychange", onVisibility);
     resize();
     blank();
+    if (autoBounce) wake();
     return () => {
       alive = false;
       cancelAnimationFrame(raf);
+      for (const ball of balls.slice(1)) ball.node.remove();
       resizeObserver.disconnect();
       intersection.disconnect();
       window.removeEventListener("pointermove", onPointerMove);
@@ -955,5 +1087,8 @@ div(
     ~ style={{ mixBlendMode: mode }}
     ~ aria-hidden="true"
     ~ )
+  if autoBounce
+    div(className="absolute inset-0 pointer-events-none" ref={ballLayerRef} aria-hidden="true")
+      span(className="absolute pointer-events-none size-1.5 rounded-full bg-white shadow-[0_0_4px_white,0_0_12px_#419cff]" style={{ left: `${spawnRef.current.x * 100}%`, top: `${spawnRef.current.y * 100}%`, transform: "translate(-50%, -50%)" }} ref={ballRef})
   if children
     div(className="relative z-[1] h-full w-full") #{children}

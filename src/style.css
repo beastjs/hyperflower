@@ -313,15 +313,88 @@ a {
   background-size: 4px 4px;
   background-repeat: no-repeat;
 }
-.composer:focus-within {
-  border-color: color-mix(in oklch, var(--foreground) 25%, transparent);
-}
 .composer {
-  background-image: url('/prompt-textarea-opt.svg');
-  background-position: center;
-  background-repeat: no-repeat;
-  background-size: 100% 100%;
+  --composer-surface: #FFC99F;
+  --composer-depth: #38383C;
+  --composer-radius: 2px;
+  --composer-side-step: 12px;
+  --composer-submit-width: 74px;
+  --composer-submit-height: 26px;
+  --composer-submit-inset: 12px;
+  --composer-notch-gap: 12px;
+  --composer-notch-width: calc(var(--composer-submit-width) + var(--composer-submit-inset) + var(--composer-notch-gap));
+  --composer-notch-height: calc(var(--composer-submit-height) + var(--composer-notch-gap));
+  --composer-points:
+    5px 23px, calc(100% - 12px) 0,
+    calc(100% - 26px) 34px, 100% calc(100% - var(--composer-notch-height) - 12px),
+    calc(100% - var(--composer-notch-width) + 5px) calc(100% - var(--composer-notch-height) + 5px),
+    calc(100% - var(--composer-notch-width)) 100%,
+    24% calc(100% - 24px), 15px 100%,
+    21px calc(100% - 53px), 11px calc(100% - 63px), 11px 45px;
+  --composer-depth-points:
+    4px 24px, 100% 0,
+    100% 42px, calc(100% - 13px) 59px,
+    100% calc(100% - var(--composer-notch-height) - 16px),
+    calc(100% - 9px) calc(100% - var(--composer-notch-height) - 11px),
+    calc(100% - var(--composer-notch-width) - 12px) calc(100% - var(--composer-notch-height) + 6px),
+    calc(100% - var(--composer-notch-width) - 12px) calc(100% - 1px),
+    25% calc(100% - 23px), 12px 100%, 0 calc(100% - 6px),
+    14px calc(100% - 63px), 5px calc(100% - 73px), 4px 59px, 0 48px;
+  isolation: isolate;
 }
+.composer::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background: var(--composer-surface);
+  clip-path: polygon(var(--composer-points));
+}
+.composer::after {
+  content: "";
+  position: absolute;
+  inset: -15px -13px -12px -10px;
+  z-index: -2;
+  pointer-events: none;
+  background: var(--composer-depth);
+  clip-path: polygon(var(--composer-depth-points));
+}
+@supports (clip-path: polygon(round 16px, 0 0, 100% 0, 100% 100%, 0 100%)) {
+  .composer::before {
+    clip-path: polygon(round var(--composer-radius), var(--composer-points));
+  }
+}
+@supports (border-shape: polygon(round 16px, 0 0, 100% 0, 100% 100%, 0 100%)) {
+  .composer::before {
+    clip-path: none;
+    border-shape: polygon(round var(--composer-radius), var(--composer-points));
+    border: 1px solid transparent;
+  }
+  .composer:focus-within::before {
+    border-color: color-mix(in oklch, var(--foreground) 25%, transparent);
+  }
+}
+.composer-controls {
+  padding-inline-end: var(--composer-notch-width);
+}
+.composer-submit-slot {
+  position: absolute;
+  inset-inline-end: var(--composer-submit-inset);
+  inset-block-end: 3px;
+}
+.composer-submit {
+  width: var(--composer-submit-width);
+  height: var(--composer-submit-height);
+  padding: 0;
+  border-radius: 0;
+  background: #38383C;
+  color: white;
+  clip-path: polygon(8px 0, 100% 0, calc(100% - 9px) 100%, 0 100%, 4px 62%);
+  rotate: -10deg;
+  justify-content: center;
+}
+.composer-submit svg { color: white; rotate: 10deg; }
 .prompt-textarea {
   field-sizing: content;
 }
@@ -357,3 +430,91 @@ a {
     animation: none;
   }
 }
+
+/* A quick pair of quiet text pulses separated by a long rest. */
+@keyframes generating-blink {
+  0%, 72%, 82%, 92%, 100% { opacity: 1; }
+  77%, 87% { opacity: 0.35; }
+}
+.generating-blink { animation: generating-blink 4s linear infinite; }
+@media (prefers-reduced-motion: reduce) {
+  .generating-blink { animation: none; }
+}
+
+/* Desktop workstation: persistent symmetric sidebars, independently scrolling gallery. */
+.workbench {
+  display: grid;
+  grid-template-columns: minmax(min(420px, 30vw), 1fr) minmax(0, 56rem) minmax(200px, 220px);
+  height: 100dvh;
+  min-height: 0;
+  overflow: hidden;
+}
+.workbench-left, .workbench-right, .workbench-center {
+  height: 100%;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.workbench-left, .workbench-right { scrollbar-width: none; }
+.workbench-composer {
+  --composer-action-bottom: 23px;
+  --composer-notch-height: calc(var(--composer-submit-height) + var(--composer-notch-gap) + var(--composer-action-bottom));
+  padding-bottom: var(--composer-action-bottom);
+  padding-top: 35px;
+  padding-inline: 30px 31px;
+  color: #282229;
+  --foreground: #282229;
+  --muted-foreground: #705449;
+  --color-foreground: #282229;
+  --color-muted-foreground: #705449;
+  --line: #A77561;
+  --color-line: #A77561;
+}
+.workbench-composer .prompt-textarea {
+  border: 0 !important;
+  border-radius: 0;
+  background: transparent !important;
+  color: #282229;
+  padding: 4px 3px;
+}
+.workbench-composer .prompt-textarea::placeholder { color: #795D4E; }
+.workbench-composer .prompt-textarea::selection { background: white; color: #282229; }
+.workbench-composer .field-select,
+.workbench-composer .field {
+  border-radius: 0;
+  background-color: #38383C;
+  color: #FFC99F;
+  clip-path: polygon(7px 3px, 100% 0, calc(100% - 9px) calc(100% - 2px), 0 100%);
+}
+.workbench-composer .field-select:hover { background-color: #242428; }
+.workbench-composer .field-select option { background: #38383C; color: white; }
+.workbench-composer .field::placeholder { color: #EAC4AC; }
+.workbench-composer .chip { border-radius: 0; }
+.workbench-composer .chip-active { background: #38383C; color: #FFC99F; }
+.workbench-composer .chip:hover { color: #282229; }
+.workbench-composer .chip-active:hover { color: #FFC99F; }
+
+.workbench-composer .composer-submit-slot { inset-block-end: calc(3px + var(--composer-action-bottom) - 10px); }
+.workbench-composer .composer-controls { padding-inline-start: 14px; padding-inline-end: var(--composer-notch-width); padding-block-end: 0; min-height: 32px; gap: 14px; }
+.workbench-composer .composer-controls > :not(.composer-submit-slot) { translate: 0 -10px; }
+.workbench-composer .chip { padding-inline: 8px; }
+.workbench-composer .field-select { color: white; height: 36px; text-overflow: ellipsis; background-position: calc(100% - 15px) center, calc(100% - 11px) center; }
+@media (max-width: 1023px) {
+  .workbench { display: flex; flex-direction: column; overflow-y: auto; }
+  .workbench-left, .workbench-right, .workbench-center { height: auto; overflow: visible; flex-shrink: 0; }
+  .workbench-left, .workbench-right { width: 100%; max-width: 640px; margin-inline: auto; }
+}
+
+/* Preserve the wordmark’s original two-tone dimensional artwork. */
+.imagine-chaos-wordmark {
+  width: min(78%, 560px, 65dvh);
+  aspect-ratio: 1 / 1;
+  background: url('/imagine-chaos.svg') center / contain no-repeat;
+}
+@media (max-width: 1023px) {
+  .workbench-center { min-height: 100dvh; }
+}
+
+.mood-picker { background: none; color: #38383C; font-size: 28px; line-height: 1; font-weight: 500; user-select: none; -webkit-user-select: none; }
+.mood-clear { background: none; color: #38383C; }
+.mood-swatch { border: 1px solid #38383C; clip-path: polygon(4px 0, 100% 0, calc(100% - 4px) 100%, 0 100%); }

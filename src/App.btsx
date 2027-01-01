@@ -4,12 +4,11 @@ module
   import type { NeuronUsage } from '@/server/api'
 
   type ChipOption = { value: string; label: string, disabled?: boolean }
-  type NavItem = { label: string; mode?: Mode; agent?: boolean }
+  type NavItem = { label: string; mode?: Mode }
 
-import { useEffect, useState } from 'octane'
+import { useEffect, useRef, useState } from 'octane'
 import { motion } from '@octanejs/motion'
 import Callout from './components/Callout.btsx'
-import AgentPanel from './components/AgentPanel.btsx'
 import JobCard from './components/JobCard.btsx'
 import { cn } from '@/lib/utils'
 import {
@@ -26,6 +25,9 @@ import {
   ~ resolutions3d,
   ~ startGeneration,
   ~ toReferenceImage,
+  ~ watchGenerationDebug,
+  ~ loadLocalJobs,
+  ~ saveLocalJob,
   ~ videoOptions,
   ~ views3d,
   ~ type Duration,
@@ -38,11 +40,14 @@ import {
 import { FLUX2_DEV_DEFAULT_STEPS } from '@/lib/cloudflare/pricing'
 import {Icon} from "@/lib/icons";
 import { addError, loadErrors, saveErrors, type ErrorNotice } from '@/lib/errors'
+import { appendWorkflowEvent, workflowLabel, workflowDuration, type WorkflowTrace } from '@/lib/generation-debug'
 import GlowWrapper from "./app/GlowWrapper.btsx";
+import { analyzeColorMood, type ColorMood } from '@/lib/color-mood'
+import { promptSectionKeys, promptSectionLabels } from '@/lib/prompt-sections'
 
 component Chips
   props { options, value, onSelect, label }: { options: ChipOption[]; value: string; onSelect: (value: string) => void; label: string }
-  div(class="flex items-center gap-0.5 rounded-full bg-sunken p-0.5" role="radiogroup" aria-label={label})
+  div(class="flex flex-wrap items-center gap-0.5 rounded-full bg-sunken p-0.5" role="radiogroup" aria-label={label})
     each o in options key o.value
       button(
         ~ type="button"
@@ -58,7 +63,6 @@ props { }: {}
 setup
   const MotionTextarea = motion.textarea
   const [mode, setMode] = useState<Mode>('image')
-  const [isAgentMode, setIsAgentMode] = useState(false)
   // Each mode keeps its own prompt, so switching to start another generation loses nothing.
   const [prompts, setPrompts] = useState<Record<Mode, string>>({ image: '', video: '', '3d': '' })
   const prompt = prompts[mode]
@@ -71,6 +75,10 @@ setup
   const [duration, setDuration] = useState<Duration>(5)
   const [imageUrl, setImageUrl] = useState('')
   const [references, setReferences] = useState<string[]>([])
+  const [moodSelection, setMoodSelection] = useState<{ mood: ColorMood; preview: string }>()
+  const colorMood = moodSelection?.mood
+  const [moodBusy, setMoodBusy] = useState(false)
+  const moodRequest = useRef(0)
   const [steps, setSteps] = useState(FLUX2_DEV_DEFAULT_STEPS)
   const [model3d] = useState(model3dOptions[0].id)
   // 3D photos are kept apart from image references: they are larger PNGs, in view order.
@@ -79,12 +87,42 @@ setup
   const [texture, setTexture] = useState(true)
   const [format3d, setFormat3d] = useState<Model3DFormat>('glb')
   const [jobs, setJobs] = useState<Job[]>([])
+  const [selectedJobId, setSelectedJobId] = useState<string>()
+  const selectedJob = jobs.find(job => job.id === selectedJobId) ?? jobs[0]
+  const debugEnabled = import.meta.env.DEV
+  const publicPreview = import.meta.env.VITE_PUBLIC_PREVIEW === "true"
+  const localSaved = useRef<Set<string>>(new Set())
+  const [historyReady, setHistoryReady] = useState(!debugEnabled)
+  const [debugTrace, setDebugTrace] = useState<WorkflowTrace>()
+  const promptSections = selectedJob?.promptSections ?? (debugTrace?.id === selectedJob?.id ? debugTrace?.promptSections : undefined)
+  const displayedPrompt = selectedJob?.enhancedPrompt ?? (debugTrace?.id === selectedJob?.id ? debugTrace?.enhancedPrompt : undefined)
+  const workflowActive = Boolean(debugTrace && !['complete', 'failed', 'cancelled'].includes(debugTrace.events.at(-1)?.stage ?? 'received'))
+  const enhancementActive = Boolean(debugTrace && ['received', 'validating', 'enhancing'].includes(debugTrace.events.at(-1)?.stage ?? 'received'))
   const [errors, setErrors] = useState<ErrorNotice[]>(loadErrors)
   const [usage, setUsage] = useState<NeuronUsage>()
 
-  const refreshUsage = () => void fetchNeuronUsage().then((next) => next && setUsage(next))
+  const refreshUsage = () => { if (!publicPreview) void fetchNeuronUsage().then((next) => next && setUsage(next)) }
   useEffect(refreshUsage, [])
   useEffect(() => saveErrors(errors), [errors])
+  useEffect(() => {
+    if (!debugEnabled) return
+    let cancelled = false
+    void loadLocalJobs().then(saved => {
+      if (cancelled) return
+      for (const job of saved) localSaved.current.add(job.id)
+      setJobs(current => [...current, ...saved.filter(job => !current.some(existing => existing.id === job.id))])
+    }).catch(error => { if (!cancelled) setErrors(current => addError(current, { title:'Local gallery', message:(error as Error).message })) }).finally(() => { if (!cancelled) setHistoryReady(true) })
+    return () => { cancelled = true }
+  }, [])
+  useEffect(() => {
+    if (!debugEnabled) return
+    for (const job of jobs) {
+      if (job.status !== 'done' || localSaved.current.has(job.id)) continue
+      localSaved.current.add(job.id)
+      void saveLocalJob(job).catch(error => setErrors(current => addError(current, { title:'Local save', message:(error as Error).message })))
+    }
+  }, [jobs])
+
 
   // Form problems carry no title; they are replaced by the next one and cleared by a valid request.
   const showFormError = (message: string) =>
@@ -107,6 +145,7 @@ setup
   const settings: Settings = {
     mode,
     prompt,
+    colorMood: mode === '3d' ? undefined : colorMood,
     imageModel,
     videoModel,
     aspect,
@@ -123,6 +162,27 @@ setup
   const cost = estimateSettingsNeurons(settings)
   const overBudget = cost !== undefined && usage !== undefined && cost > usage.remaining
 
+  const addColorMood = async (event: Event) => {
+    const input = event.currentTarget as HTMLInputElement
+    const file = input.files?.[0]
+    input.value = ''
+    if (!file) return
+    const id = ++moodRequest.current
+    setMoodBusy(true)
+    try {
+      const mood = await analyzeColorMood(file)
+      if (moodRequest.current === id) setMoodSelection(mood)
+    } catch (cause) {
+      if (moodRequest.current === id) showFormError(cause instanceof Error ? cause.message : 'Could not analyze that image.')
+    } finally {
+      if (moodRequest.current === id) setMoodBusy(false)
+    }
+  }
+  const clearColorMood = () => {
+    moodRequest.current++
+    setMoodBusy(false)
+    setMoodSelection(undefined)
+  }
   const addReferences = async (event: Event) => {
     const input = event.currentTarget as HTMLInputElement
     const files = [...(input.files ?? [])].slice(0, maxReferences - references.length)
@@ -156,18 +216,29 @@ setup
     setErrors((list) => addError(list, { title, message }))
   }
 
-  const updateJob = (id: string, patch: Partial<Job>) =>
-    patch.status === 'error'
-      ? failJob(id, jobs.find((job) => job.id === id)?.label ?? 'Generation', patch.error)
-      : setJobs((list) => list.map((job) => (job.id === id ? { ...job, ...patch } : job)))
+  const updateJob = (id: string, patch: Partial<Job>) => {
+    if (debugEnabled) setDebugTrace(current => {
+      if (!current || current.id !== id) return current
+      const stage = patch.status === 'done' ? 'complete' : patch.status === 'error' ? 'failed' : patch.stage === 'Generating' ? 'generating' : undefined
+      return { ...current, ...(stage && { events: appendWorkflowEvent(current.events, stage) }), ...(patch.stage && { providerStage: patch.stage }) }
+    })
+    if (patch.status === 'error') failJob(id, jobs.find((job) => job.id === id)?.label ?? 'Generation', patch.error)
+    else setJobs((list) => list.map((job) => (job.id === id ? { ...job, ...patch } : job)))
+  }
 
   // Nothing here waits on earlier jobs: each request runs on its own, whatever the mode.
   const generate = async () => {
+    if (publicPreview) return showFormError("Public preview: generation is not enabled yet.")
     const request = buildRequest(settings)
     if (typeof request === 'string') return showFormError(request)
+    const focused = document.activeElement
+    if (focused instanceof HTMLTextAreaElement && focused.classList.contains('prompt-textarea')) focused.blur()
     setErrors((list) => list.filter((n) => n.title))
 
     const id = crypto.randomUUID()
+    setSelectedJobId(id)
+    if (debugEnabled) setDebugTrace({ id, events: [] })
+    const stopDebug = debugEnabled ? watchGenerationDebug(id, trace => setDebugTrace(current => current?.id === id && trace.events.length >= current.events.length ? trace : current)) : undefined
     const label = (mode === 'image' ? image.label : mode === 'video' ? video.label : option3d.label).replace(' · Free', '')
     // Square-only models and 3D previews are 1:1; image-to-video keeps the source frame's shape, so show a neutral frame.
     const jobAspect = showAspect ? aspect : mode === 'video' ? '16:9' : '1:1'
@@ -175,23 +246,29 @@ setup
     setJobs((list) => [
       {
         id,
+        createdAt: Date.now(),
         kind: mode,
         label,
         prompt: mode === '3d' ? `${photos.length} view${photos.length === 1 ? '' : 's'}` : prompt.trim(),
+        ...(mode !== '3d' && colorMood && { colorMood }),
         aspect: jobAspect,
         status: 'pending',
-        stage: mode === '3d' ? 'Modelling · about 12 min' : inline ? 'Generating' : 'Queued'
+        stage: mode === '3d' ? 'Modelling · about 12 min' : prompt.trim() ? 'Preparing prompt · generating' : inline ? 'Generating' : 'Queued'
       },
       ...list
     ])
     try {
-      const started = await startGeneration(request)
-      if ('runId' in started) return updateJob(id, { runId: started.runId })
-      if ('video' in started) return updateJob(id, { status: 'done', video: started.video })
+      const started = await startGeneration(request, debugEnabled ? id : undefined)
+      await stopDebug?.()
+      const metadata = { enhancedPrompt: started.enhancedPrompt, promptSections: started.promptSections }
+      if ('runId' in started) return updateJob(id, { runId: started.runId, stage: 'Queued', ...metadata })
+      if ('video' in started) return updateJob(id, { status: 'done', video: started.video, ...metadata })
       if ('model3d' in started) return updateJob(id, { status: 'done', model3d: started.model3d })
-      updateJob(id, { status: 'done', images: started.images, neurons: started.neurons })
+      updateJob(id, { status: 'done', images: started.images, neurons: started.neurons, ...metadata })
       if (started.neurons !== undefined) refreshUsage()
     } catch (error) {
+      await stopDebug?.()
+      if (debugEnabled) setDebugTrace(current => current?.id === id ? { ...current, events: appendWorkflowEvent(current.events, 'failed') } : current)
       failJob(id, label, (error as Error).message)
     }
   }
@@ -216,20 +293,15 @@ setup
     window.scrollTo({ top: 0, behavior: 'smooth' })
   }
 
-  const isActiveNav = (item: NavItem) => item.agent ? isAgentMode : !isAgentMode && item.mode === mode
+  const isActiveNav = (item: NavItem) => item.mode === mode
   const selectNavItem = (item: NavItem) => {
-    if (item.agent) return setIsAgentMode(true)
-    if (item.mode) {
-      setIsAgentMode(false)
-      setMode(item.mode)
-    }
+    if (item.mode) setMode(item.mode)
   }
 
   // Audio remains a placeholder until its generation flow is implemented.
   const navitems: NavItem[] = [
     { label: 'image', mode: 'image' },
     { label: 'video', mode: 'video' },
-    { label: 'agent', agent: true },
     { label: '3D', mode: '3d' },
     { label: 'audio' },
   ]
@@ -240,19 +312,20 @@ setup
 
 
 GlowWrapper
-  main(class="flex min-h-dvh")
-    aside(className='max-w-xs flex w-full h-screen pt-36 pb-10')
+  main(class="workbench")
+    aside(className="workbench-left flex min-w-0 flex-col gap-7 px-4 pt-8 pb-10" aria-label="Creation controls")
+      h1(class="self-start font-mono text-sm font-[500] uppercase tracking-[0.2em] text-[#FFC99F]") Imagine Chaos
       div(className='text-left space-y-4 font-mono text-2xs tracking-widest')
         nav(className='flex flex-col items-start space-y-4' aria-label="Mode")
           each navitem in navitems key navitem.label
             button(
               ~ type="button"
-              ~ disabled={!navitem.mode && !navitem.agent}
+              ~ disabled={!navitem.mode}
               ~ aria-current={isActiveNav(navitem) ? 'page' : undefined}
               ~ onClick={() => selectNavItem(navitem)}
               ~ className={cn(
               ~   'space-x-2 flex items-center cursor-pointer hover:scale-[0.97] transition-all duration-180 ease-in-out disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:scale-100 -translate-x-2',
-              ~   { 'translate-x-0.25 hover:translate-x-0.5 hover:scale-100': isActiveNav(navitem), 'space-x-0': !navitem.mode && !navitem.agent }
+              ~   { 'translate-x-0.25 hover:translate-x-0.5 hover:scale-100': isActiveNav(navitem), 'space-x-0': !navitem.mode }
               ~ )}
               ~ )
               div(className='relative flex items-center justify-center')
@@ -261,54 +334,7 @@ GlowWrapper
               span(className={cn('font-sans font-[450] text-muted-foreground text-xs tracking-wide', { 'text-foreground': isActiveNav(navitem) })}) #{navitem.label}
               if navitem.mode && pendingIn(navitem.mode)
                 span(class="size-1 rounded-full bg-[#4CA5FA] animate-pulse" title="Generating")
-
-
-
-    div(class="flex w-full max-w-7xl flex-col gap-12 px-4 pb-24 pt-10 sm:px-lg md:px-32 lg:px-36 sm:pt-12 h-screen overflow-y-scroll")
-      header(class="flex items-center justify-between gap-4")
-        div(className='relative flex items-center justify-center')
-          h1(class="flex items-center font-mono font-[200] text-sm uppercase tracking-[0.3em] text-[#FAF2C1]")
-            span Hyper
-            span(className='text-sky-200 scale-90') ✕
-            span flower
-          h1(class="flex items-center absolute font-mono font-[200] text-sm uppercase tracking-[0.3em] text-[#FFF2AA] blur-[3px]")
-            span Hyper
-            span(className='text-sky-100/80') ✕
-            span flower
-
-        if !isAgentMode && mode === '3d'
-          span(
-            ~ class="font-mono text-[11px] uppercase tracking-wide text-muted-foreground"
-            ~ title="Billed by BytePlus per model; a textured model takes about 12 minutes"
-            ~ )
-            | ≈ 12 min
-        if !isAgentMode && cost !== undefined
-          span(
-            ~ class={cn('font-mono text-[11px] uppercase tracking-wide', overBudget ? 'text-destructive' : 'text-muted-foreground')}
-            ~ title={overBudget ? 'More than the neurons left today; Cloudflare may reject or bill it' : 'Estimated neuron cost'}
-            ~ )
-              | ≈ #{formatNeurons(cost)} neurons
-      if usage
-        div(class="hidden -mt-6 _flex flex-col gap-2")
-          div(class="flex items-baseline justify-between gap-4 font-mono text-2xs uppercase tracking-wider text-muted-foreground")
-            span
-              | #{formatNeurons(usage.remaining)} neurons left today
-            span(
-              ~ title={usage.source === 'cloudflare'
-              ~   ? 'Account-wide usage from Cloudflare analytics'
-              ~   : "Estimated from this app's generations. Give the token Account Analytics: Read for exact usage."}
-              ~ )
-              | #{formatNeurons(usage.used)} / #{formatNeurons(usage.limit)}#{usage.source === 'estimate' ? ' · est.' : ''}
-          div(class="h-px w-full overflow-hidden rounded-full bg-line")
-            div(
-              ~ class={cn('h-full transition-[width] duration-500', usedShare > 0.9 ? 'bg-destructive' : 'bg-foreground/60')}
-              ~ style={{ width: `${usedShare * 100}%` }}
-              ~ )
-
-
-      AgentPanel(active={isAgentMode})
-
-      form(className={cn('relative composer brightness-110 flex flex-col gap-4 rounded-3xl p-4 sm:py-3 sm:ps-6 sm:pe-3', isAgentMode && 'hidden')} onSubmit={onSubmit})
+      form(className='relative composer workbench-composer mt-auto shrink-0 flex flex-col gap-4 rounded-3xl p-4 sm:py-3 sm:ps-6 sm:pe-3' onSubmit={onSubmit})
         if mode === '3d'
           div(class="flex flex-col gap-3")
             p(class="text-sm text-muted-foreground")
@@ -338,8 +364,8 @@ GlowWrapper
             ~ layout="size"
             ~ transition={{ layout: { duration: 0.35, ease: [0.22, 1, 0.36, 1] } }}
             ~ exit={{ height: 0, opacity: 0 }}
-            ~ class="prompt-textarea min-h-28 w-full resize-none overflow-hidden bg-transparent text-lg leading-relaxed outline-none
-            ~ placeholder:text-muted-foreground/60 border border-[#a0a0a030]! bg-background/20! rounded-lg px-2 py-1"
+            ~ class="prompt-textarea min-h-36 max-h-[38dvh] w-full resize-none overflow-y-auto bg-transparent text-sm leading-relaxed outline-none
+            ~ placeholder:text-muted-foreground/60 px-2 py-1"
             ~ aria-label="Prompt"
             ~ placeholder={mode === 'image' ? 'A quiet alpine lake at sunrise, editorial photography' : 'A slow dolly through morning fog over the lake'}
             ~ value={prompt}
@@ -349,7 +375,7 @@ GlowWrapper
 
         if showImageUrl
           input(
-            ~ className="field rounded-sm! bg-background/10! placeholder:text-muted-foreground/80!"
+            ~ className="field w-full min-w-0 rounded-sm! bg-background/10! placeholder:text-muted-foreground/80! placeholder:select-none"
             ~ type="url"
             ~ aria-label="Image URL"
             ~ placeholder={video.image === 'required'
@@ -383,9 +409,62 @@ GlowWrapper
             span(class="text-xs text-muted-foreground")
               | Up to #{maxReferences} reference images
 
-        div(class="flex flex-wrap items-center gap-2")
+        if (showAspect && mode !== '3d') || showResolution || mode === '3d' || mode === 'video' || stepOptions
+          div(class="flex flex-wrap items-center gap-2")
+            if showAspect && mode !== '3d'
+              Chips(label="Aspect ratio" options={toChips(aspectRatios[mode])} value={aspect} onSelect={setAspect})
+            if showResolution
+              Chips(
+                ~ label="Resolution"
+                ~ options={toChips(resolutions)}
+                ~ value={resolution}
+                ~ onSelect={(value) => setResolution(value as Resolution)}
+                ~ )
+            if mode === '3d'
+              fragment
+                Chips(
+                  ~ label="Texture"
+                  ~ options={[{ value: 'on', label: 'Textured' }, { value: 'off', label: 'Geometry' }]}
+                  ~ value={texture ? 'on' : 'off'}
+                  ~ onSelect={(value) => setTexture(value === 'on')}
+                  ~ )
+                Chips(
+                  ~ label="3D resolution"
+                  ~ options={toChips(resolutions3d)}
+                  ~ value={resolution3d}
+                  ~ onSelect={(value) => setResolution3d(value as Resolution3D)}
+                  ~ )
+                Chips(
+                  ~ label="Format"
+                  ~ options={toChips(formats3d)}
+                  ~ value={format3d}
+                  ~ onSelect={(value) => setFormat3d(value as Model3DFormat)}
+                  ~ )
+            if mode === 'video'
+              Chips(
+                ~ label="Duration"
+                ~ options={toChips(durations, 's')}
+                ~ value={String(duration)}
+                ~ onSelect={(value) => setDuration(Number(value) as Duration)}
+                ~ )
+            if stepOptions
+              Chips(
+                ~ label="Steps"
+                ~ options={toChips(stepOptions, ' steps')}
+                ~ value={String(steps)}
+                ~ onSelect={(value) => setSteps(Number(value))}
+                ~ )
+        div(class="composer-controls flex items-center gap-2")
+          if mode !== '3d'
+            div(class="flex items-center gap-1 shrink-0" aria-label="Color mood")
+              label(class="mood-picker cursor-pointer inline-flex items-center justify-center size-8 text-sm font-medium focus-within:outline-1" title={moodSelection ? 'Click to replace color mood · Delete to clear' : 'Add a color mood image'})
+                if moodSelection
+                  img(class="mood-preview size-full object-cover rounded-sm" src={moodSelection.preview} alt="Selected color mood reference")
+                else
+                  span #{moodBusy ? '…' : '+'}
+                input(class="sr-only" type="file" accept="image/*" aria-label="Choose color mood image" disabled={moodBusy} onChange={addColorMood} onKeyDown={(event) => { if (event.key === 'Delete' || event.key === 'Backspace') { event.preventDefault(); clearColorMood() } }})
           select(
-            ~ className="field-select"
+            ~ className="field-select w-auto max-w-full min-w-0"
             ~ aria-label="Model"
             ~ value={mode === 'image' ? imageModel : mode === 'video' ? videoModel : model3d}
             ~ onChange={(event) =>
@@ -395,82 +474,133 @@ GlowWrapper
             ~ )
             each m in modelOptions key m.id
               option(value={m.id}) #{m.label}
-          if showAspect && mode !== '3d'
-            Chips(label="Aspect ratio" options={toChips(aspectRatios[mode])} value={aspect} onSelect={setAspect})
-          if showResolution
-            Chips(
-              ~ label="Resolution"
-              ~ options={toChips(resolutions)}
-              ~ value={resolution}
-              ~ onSelect={(value) => setResolution(value as Resolution)}
-              ~ )
-          if mode === '3d'
-            fragment
-              Chips(
-                ~ label="Texture"
-                ~ options={[{ value: 'on', label: 'Textured' }, { value: 'off', label: 'Geometry' }]}
-                ~ value={texture ? 'on' : 'off'}
-                ~ onSelect={(value) => setTexture(value === 'on')}
-                ~ )
-              Chips(
-                ~ label="3D resolution"
-                ~ options={toChips(resolutions3d)}
-                ~ value={resolution3d}
-                ~ onSelect={(value) => setResolution3d(value as Resolution3D)}
-                ~ )
-              Chips(
-                ~ label="Format"
-                ~ options={toChips(formats3d)}
-                ~ value={format3d}
-                ~ onSelect={(value) => setFormat3d(value as Model3DFormat)}
-                ~ )
-          if mode === 'video'
-            Chips(
-              ~ label="Duration"
-              ~ options={toChips(durations, 's')}
-              ~ value={String(duration)}
-              ~ onSelect={(value) => setDuration(Number(value) as Duration)}
-              ~ )
-          if stepOptions
-            Chips(
-              ~ label="Steps"
-              ~ options={toChips(stepOptions, ' steps')}
-              ~ value={String(steps)}
-              ~ onSelect={(value) => setSteps(Number(value))}
-              ~ )
-          div(class="absolute bottom-0 right-3 ml-auto flex items-center _bg-mac-blue")
+          div(class="composer-submit-slot flex items-center")
             button(
               ~ type="submit"
-              ~ class="inline-flex h-8 items-center rounded-full text-primary px-6.5 text-sm
+              ~ disabled={publicPreview}
+              ~ title={publicPreview ? "Public preview: generation is not enabled yet" : "Generate"}
+              ~ aria-label="Generate"
+              ~ class="composer-submit inline-flex items-center text-primary text-sm
               ~ transition hover:opacity-85 active:scale-[0.98]"
               ~ )
               Icon(name='enter' size={16} className='text-red-600')
+    div(class="workbench-center min-w-0" aria-label="Asset gallery")
+      div(className={jobs.length ? "mx-auto w-full max-w-4xl flex flex-col gap-8 px-5 pt-8 pb-24" : "relative min-h-full w-full grid place-items-center"})
+        if errors.length
+          div(className={jobs.length ? "flex flex-col gap-2" : "absolute top-8 inset-x-5 z-10 flex flex-col gap-2"} aria-label="Errors")
+            each notice in errors key notice.id
+              Callout(title={notice.title} message={notice.message} onDismiss={() => dismissError(notice.id)})
 
-
-      if errors.length && !isAgentMode
-        div(class="-mt-6 flex flex-col gap-2" aria-label="Errors")
-          each notice in errors key notice.id
-            Callout(title={notice.title} message={notice.message} onDismiss={() => dismissError(notice.id)})
-
-      if jobs.length && !isAgentMode
-        section(class="grid grid-cols-1 gap-x-5 gap-y-10 sm:grid-cols-2" aria-label="Generations")
-          each job in jobs key job.id
-            JobCard(job={job} onUpdate={updateJob} onAnimate={animate})
-      elseif !isAgentMode
-        p(class="py-16 text-center font-mono text-2xs uppercase tracking-[0.25em] text-muted-foreground/70")
-          | Your generations will appear here
-
-    aside(className='max-w-xs flex flex-col items-end w-full h-screen pt-36 pb-10 px-2')
+        if jobs.length
+          section(class="grid grid-cols-1 gap-x-5 gap-y-10 sm:grid-cols-2" aria-label="Generations")
+            each job in jobs key job.id
+              JobCard(job={job} onUpdate={updateJob} onAnimate={animate} selected={selectedJob?.id === job.id} onSelect={() => setSelectedJobId(job.id)})
+        elseif historyReady
+          div(className="imagine-chaos-wordmark text-foreground select-none pointer-events-none" role="img" aria-label="Imagine Chaos")
+    aside(className="workbench-right flex min-w-0 flex-col items-end gap-7 px-3 pt-8 pb-10" aria-label="Asset details")
+      div(className="w-full h-5 shrink-0 flex flex-col items-end gap-3 px-2")
+        if mode === '3d'
+          span(
+            ~ class="font-mono text-[11px] uppercase tracking-wide text-muted-foreground"
+            ~ title="Billed by BytePlus per model; a textured model takes about 12 minutes"
+            ~ )
+            | ≈ 12 min
+        if cost !== undefined
+          span(
+            ~ className={cn('select-none font-mono text-[11px] uppercase tracking-wide', overBudget ? 'text-destructive' : 'text-muted-foreground')}
+            ~ title={overBudget ? 'More than the neurons left today; Cloudflare may reject or bill it' : 'Estimated image neuron cost only; prompt enhancement uses a separate Ark text request'}
+            ~ )
+              | ≈ #{formatNeurons(cost)} neurons
       if usage
         div(className='text-right space-y-4 font-mono text-2xs tracking-widest')
           div(className='space-x-2 flex items-center justify-end')
-            span(className='') #{formatNeurons(usage.remaining)}
+            span(className='select-none') #{formatNeurons(usage.remaining)}
             div(className='relative flex items-center justify-center')
-              span(className='font-[200] text-[#4bd3ab] text-xs leading-2') ⎯
-              span(className='text-[#00AC86] text-xs leading-2 absolute blur-[4px]') ⎯
+              span(className='font-[200] text-[#4bd3ab] text-xs leading-2 select-none') ⎯
+              span(className='text-[#00AC86] text-xs leading-2 absolute blur-[4px] select-none') ⎯
 
           div(className='space-x-2 flex items-center justify-end')
-            span(className='') #{formatNeurons(usage.used)}
+            span(className='select-none') #{formatNeurons(usage.used)}
             div(className='relative flex items-center justify-center')
-              span(className='text-[#e27952] text-xs leading-2') ⎯
-              span(className='text-[#F95B00] text-xs leading-2 absolute blur-[4px]') ⎯
+              span(className='text-[#e27952] text-xs leading-2 select-none') ⎯
+              span(className='text-[#F95B00] text-xs leading-2 absolute blur-[4px] select-none') ⎯
+      section(className="w-full px-2 min-w-0 min-h-0 flex-1 overflow-y-auto flex flex-col gap-3 text-xs" aria-label="Selected asset metadata")
+        if selectedJob
+          fragment
+            h2(className="font-mono text-2xs uppercase tracking-[0.2em] text-muted-foreground text-right") Asset
+            dl(className="space-y-2 text-muted-foreground")
+              div(className="flex justify-between gap-3")
+                dt Model
+                dd(className="text-foreground text-right") #{selectedJob.label}
+              div(className="flex justify-between gap-3")
+                dt Type
+                dd(className="text-foreground uppercase") #{selectedJob.kind}
+              div(className="flex justify-between gap-3")
+                dt Aspect ratio
+                dd(className="text-foreground") #{selectedJob.aspect}
+              div(className="flex justify-between gap-3")
+                dt Status
+                dd(className="text-foreground") #{selectedJob.status === 'done' ? 'Ready' : 'Generating'}
+              if selectedJob.neurons !== undefined
+                div(className="flex justify-between gap-3")
+                  dt Neurons used
+                  dd(className="text-foreground") #{formatNeurons(selectedJob.neurons)}
+              if selectedJob.model3d
+                div(className="flex justify-between gap-3")
+                  dt Format
+                  dd(className="text-foreground uppercase") #{selectedJob.model3d.format}
+            p(className="text-foreground/90 leading-relaxed whitespace-pre-wrap wrap-break-word max-h-36 overflow-y-auto select-text text-balance") #{selectedJob.prompt || 'Untitled'}
+      if debugEnabled
+        section(className="h-[min(19dvh,152px)] w-full shrink-0 flex flex-col px-2 min-w-0 font-mono text-xs text-muted-foreground" aria-label="Color mood debug monitor")
+          h2(className="text-2xs uppercase tracking-[0.2em] text-[#4CA5FA] mb-2 shrink-0 flex items-center justify-end gap-2")
+            | Mood
+            span(className={cn('size-1.5 rounded-full shrink-0', colorMood && mode !== '3d' ? 'bg-white' : 'bg-muted-foreground/40')})
+          if colorMood && mode !== '3d'
+            div(className="min-h-0 flex-1 overflow-y-auto space-y-1")
+              div(className="flex items-center gap-1 pb-1" aria-label="Loading ball palette")
+                each swatch, index in colorMood.colors key index
+                  span(className="h-3 flex-1 min-w-0 rounded-sm" style={{backgroundColor: swatch.hex}} title={swatch.hex})
+              each swatch in colorMood.colors.slice(0, 5) key swatch.hex
+                div(className="flex items-center gap-2")
+                  span(className="w-6 h-4 shrink-0" style={{backgroundColor: swatch.hex}} aria-label={swatch.hex})
+                  span(className="text-foreground") #{swatch.hex}
+                  span(className="ml-auto tabular-nums text-muted-foreground") #{swatch.coverage}%
+              each transition, index in colorMood.transitions key index
+                div(className="flex items-center gap-1 text-2xs")
+                  span(className="w-3 h-3 shrink-0" style={{backgroundColor: transition.from}})
+                  span →
+                  span(className="w-3 h-3 shrink-0" style={{backgroundColor: transition.to}})
+                  span(className="ml-auto") #{transition.kind}
+      if debugEnabled
+        section(className="mt-auto h-[min(24dvh,196px)] w-full shrink-0 flex flex-col px-2 pb-1 font-mono text-xs text-muted-foreground min-w-0" aria-label="Workflow debug monitor" aria-live="polite")
+          h2(className="text-2xs uppercase tracking-[0.2em] text-[#4CA5FA] mb-3 shrink-0 flex items-center justify-end gap-2")
+            | Workflow
+            span(className={cn('size-1.5 rounded-full shrink-0', workflowActive ? 'bg-white' : 'bg-muted-foreground/40')} title={workflowActive ? 'Active' : 'Idle'} aria-label={workflowActive ? 'Active' : 'Idle'})
+          if debugTrace?.events.length
+            div(className="min-h-0 flex-1 overflow-y-auto space-y-2")
+              each event, index in debugTrace.events key index
+                div(className="flex gap-2 items-baseline")
+                  span(className={cn('shrink-0', index === debugTrace.events.length - 1 ? 'text-[#4CA5FA]' : 'text-muted-foreground/50')}) #{index === debugTrace.events.length - 1 ? '●' : '✓'}
+                  span(className={cn(index === debugTrace.events.length - 1 && 'text-foreground')}) #{workflowLabel[event.stage]}
+                  if index < debugTrace.events.length - 1
+                    span(className="ml-auto shrink-0 text-2xs opacity-70 tabular-nums") #{workflowDuration(debugTrace.events, index)}
+              if debugTrace.providerStage && debugTrace.events.at(-1)?.stage !== 'complete' && debugTrace.events.at(-1)?.stage !== 'failed'
+                p(className="text-2xs opacity-70") #{debugTrace.providerStage}
+          elseif debugTrace
+            p(className="text-right") Waiting for server…
+      if debugEnabled
+        section(className="h-[min(28dvh,230px)] shrink-0 flex flex-col w-full px-2 pb-1 min-w-0 text-xs text-muted-foreground" aria-label="Enhanced prompt debug monitor")
+          h2(className="font-mono text-2xs uppercase tracking-[0.2em] text-[#4CA5FA] mb-3 shrink-0 flex items-center justify-end gap-2")
+            span #{debugTrace?.events.some(event => event.stage === 'prompt_fallback') ? 'Raw prompt' : 'Enhanced prompt'}
+            span(className={cn('size-1.5 rounded-full shrink-0', enhancementActive ? 'bg-white' : 'bg-muted-foreground/40')} title={enhancementActive ? 'Active' : 'Idle'} aria-label={enhancementActive ? 'Active' : 'Idle'})
+          if promptSections
+            div(className="min-h-0 flex-1 overflow-y-auto flex flex-col gap-2 select-text")
+              each key in promptSectionKeys key key
+                if promptSections[key]
+                  div
+                    h3(className="font-mono text-2xs text-muted-foreground") #{promptSectionLabels[key]}
+                    p(className="text-foreground/90 leading-relaxed wrap-break-word") #{promptSections[key]}
+          elseif displayedPrompt
+            p(className="min-h-0 flex-1 overflow-y-auto whitespace-pre-wrap wrap-break-word leading-relaxed text-foreground/90 select-text text-balance") #{displayedPrompt}
+          elseif debugTrace?.events.some(event => event.stage === 'prompt_skipped')
+            p(className="text-right font-mono text-2xs") No text prompt

@@ -5,18 +5,30 @@ module
     job: Job
     onUpdate: (id: string, patch: Partial<Job>) => void
     onAnimate: (imageUrl: string, prompt: string) => void
+    selected: boolean
+    onSelect: () => void
   }
 
 import { useEffect, useState } from 'octane'
-import { eventToPatch, formatNeurons, proxiedFileUrl, subscribeToRun } from '@/lib/generate'
+import BouncingGlow from '@/components/bits/BouncingGlow.btsx'
+import { eventToPatch, isLocalMedia, proxiedFileUrl, subscribeToRun } from '@/lib/generate'
 
-props { job, onUpdate, onAnimate }: Props
+props { job, onUpdate, onAnimate, selected, onSelect }: Props
 
 setup
   const ratio = job.aspect.replace(':', ' / ')
   const modelUrl = job.model3d && proxiedFileUrl(job.model3d.url)
   const [stage, setStage] = useState<HTMLElement | null>(null)
   const [viewer, setViewer] = useState<'loading' | 'ready' | 'failed'>('loading')
+  const [loadedImages, setLoadedImages] = useState<Set<string>>(() => new Set())
+  const [loadingOverlay, setLoadingOverlay] = useState(true)
+  const imageReady = job.status === 'done' && Boolean(job.images?.length) && job.images!.every(url => loadedImages.has(url))
+  const markImageLoaded = (url: string) => setLoadedImages(current => new Set([...current, url]))
+  useEffect(() => {
+    if (!imageReady) return
+    const timer = setTimeout(() => setLoadingOverlay(false), 300)
+    return () => clearTimeout(timer)
+  }, [imageReady])
 
   // three.js and the format's loader load only once a model card is on screen.
   useEffect(() => {
@@ -41,7 +53,14 @@ setup
     return subscribeToRun(job.runId, (event) => onUpdate(job.id, eventToPatch(event)))
   }, [job.runId])
 
-article(class="group flex min-w-0 flex-col gap-3")
+article(
+  ~ className={"group flex min-w-0 flex-col gap-3 rounded-2xl cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-white/80 " + (selected ? "ring-1 ring-white/80" : "")}
+  ~ tabIndex={0}
+  ~ aria-label={`${job.label}: ${job.prompt || 'Untitled'}`}
+  ~ aria-current={selected ? "true" : undefined}
+  ~ onClick={onSelect}
+  ~ onKeyDown={(event) => { if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); onSelect() } }}
+  ~ )
   if job.status === 'done' && job.model3d
     figure(class="relative overflow-hidden rounded-2xl bg-sunken" style={{ aspectRatio: ratio }})
       // The viewer draws its canvas into this element.
@@ -70,27 +89,30 @@ article(class="group flex min-w-0 flex-col gap-3")
       ~ muted
       ~ playsInline
       ~ )
-  elseif job.status === 'done' && job.images
-    div(class={job.images.length > 1 ? 'grid grid-cols-2 gap-2' : 'grid'})
-      each url in job.images key url
-        figure(class="relative overflow-hidden rounded-2xl bg-sunken" style={{ aspectRatio: ratio }})
-          img(class="h-full w-full object-cover" src={url} alt={job.prompt} loading="lazy")
-          figcaption(
-            ~ class="absolute inset-x-0 bottom-0 flex justify-end gap-1.5 p-2.5 opacity-0
-            ~ transition-opacity duration-300 group-hover:opacity-100 focus-within:opacity-100"
-            ~ )
-            // Browsers block opening data: URLs in a tab, and Higgsfield needs a public URL to animate.
-            if url.startsWith('data:')
-              a.overlay-btn(href={url} download={`hyperflower-${job.id.slice(0, 8)}`}) Save
-            else
-              fragment
-                a.overlay-btn(href={url} target="_blank" rel="noreferrer") Open
-                button.overlay-btn(type="button" onClick={() => onAnimate(url, job.prompt)}) Animate
+  elseif job.kind === 'image'
+    div(class="relative overflow-hidden rounded-2xl bg-sunken")
+      if job.status === 'done' && job.images
+        div(class={(job.images.length > 1 ? 'grid grid-cols-2 gap-2' : 'grid') + ' transition-opacity duration-300 ease-out motion-reduce:transition-none ' + (imageReady ? 'opacity-100' : 'opacity-0 pointer-events-none')})
+          each url in job.images key url
+            figure(class="relative overflow-hidden rounded-2xl bg-sunken" style={{ aspectRatio: ratio }})
+              img(class="h-full w-full object-cover" src={url} alt={job.prompt} onLoad={() => markImageLoaded(url)} onError={() => markImageLoaded(url)})
+              figcaption(
+                ~ class="absolute inset-x-0 bottom-0 flex justify-end gap-1.5 p-2.5 opacity-0
+                ~ transition-opacity duration-300 group-hover:opacity-100 focus-within:opacity-100"
+                ~ )
+                // Browsers block opening data: URLs in a tab, and Higgsfield needs a public URL to animate.
+                if url.startsWith('data:') || isLocalMedia(url)
+                  a.overlay-btn(href={url} download={`hyperflower-${job.id.slice(0, 8)}.png`}) Save
+                else
+                  fragment
+                    a.overlay-btn(href={url} target="_blank" rel="noreferrer") Open
+                    button.overlay-btn(type="button" onClick={() => onAnimate(url, job.prompt)}) Animate
+      else
+        div(style={{ aspectRatio: ratio }})
+      if loadingOverlay
+        div(class={"absolute inset-0 bg-[#202020] flex items-center justify-center pointer-events-none transition-opacity duration-300 ease-out motion-reduce:transition-none " + (imageReady ? 'opacity-0' : 'opacity-100')})
+          BouncingGlow(palette={job.colorMood?.colors.map(swatch => swatch.hex)})
+          span(class="generating-blink relative z-10 font-mono text-2xs uppercase tracking-[0.2em] text-muted-foreground") Generating
   else
     div(class="shimmer flex items-center justify-center rounded-2xl" style={{ aspectRatio: ratio }})
       span(class="font-mono text-2xs uppercase tracking-[0.2em] text-muted-foreground") #{job.stage}
-
-  div(class="flex items-baseline justify-between gap-4 px-1")
-    p(class="line-clamp-2 text-sm leading-snug text-foreground/80") #{job.prompt || 'Untitled'}
-    span(class="shrink-0 font-mono text-2xs uppercase tracking-wider text-muted-foreground")
-      | #{job.label}#{job.neurons !== undefined ? ` · ${formatNeurons(job.neurons)} neurons` : ''}
